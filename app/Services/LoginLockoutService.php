@@ -18,7 +18,7 @@ use Illuminate\Support\Facades\RateLimiter;
  */
 final class LoginLockoutService
 {
-    public const ERROR_CODE = 'ACCOUNT_LOCKED';
+    public const ERROR_CODE = 'LOGIN_LOCKED';
 
     public function __construct(
         private readonly AuditWriter $auditWriter,

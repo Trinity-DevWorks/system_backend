@@ -46,6 +46,7 @@ return Application::configure(basePath: dirname(__DIR__))
         // Central Usage page numbers (see tenants:refresh-usage).
         $schedule->command('tenants:refresh-usage')->hourly()->withoutOverlapping()->onOneServer();
         $schedule->command('tenants:expire-subscriptions')->dailyAt('00:10')->withoutOverlapping()->onOneServer();
+        $schedule->command('sessions:prune')->dailyAt('03:30')->withoutOverlapping()->onOneServer();
     })
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->append(HandleCors::class);

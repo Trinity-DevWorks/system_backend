@@ -26,6 +26,7 @@ use App\Services\Central\PlanService;
 use App\Services\Central\TenantSubscriptionService;
 use App\Services\Central\TenantUsageService;
 use App\Services\ModuleEntitlementService;
+use App\Services\UserSessionService;
 use App\Support\TenantClock;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Carbon;
@@ -190,6 +191,27 @@ Artisan::command('tenants:expire-subscriptions', function () {
 
     $this->info($expired === [] ? 'No expired subscriptions.' : 'Suspended: '.implode(', ', $expired));
 })->purpose('Suspend active tenants whose subscription end date has passed');
+
+/*
+|--------------------------------------------------------------------------
+| sessions:prune
+|--------------------------------------------------------------------------
+|
+| Deletes expired sign-ins and those unused for security.session_idle_days,
+| in central and every tenant. They already stop working on their own; this
+| only keeps the table small. Daily schedule in bootstrap/app.php.
+|
+*/
+Artisan::command('sessions:prune', function (): void {
+    $sessions = app(UserSessionService::class);
+    $total = $sessions->pruneDead();
+
+    Tenant::query()->cursor()->each(function (Tenant $tenant) use ($sessions, &$total): void {
+        $total += (int) $tenant->run(fn (): int => $sessions->pruneDead());
+    });
+
+    $this->info("Removed {$total} expired or idle session(s).");
+})->purpose('Delete expired and idle sign-in tokens (central and every tenant)');
 
 /*
 |--------------------------------------------------------------------------

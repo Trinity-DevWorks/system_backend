@@ -10,6 +10,7 @@ use App\Modules\Rbac\Http\Requests\LoginRequest;
 use App\Services\AuditWriter;
 use App\Services\LoginLockoutService;
 use App\Services\PermissionService;
+use App\Services\UserSessionService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Hash;
 
@@ -20,6 +21,7 @@ class LoginController extends Controller
         private readonly BranchContextService $branchContext,
         private readonly PermissionService $permissionService,
         private readonly LoginLockoutService $lockout,
+        private readonly UserSessionService $sessions,
     ) {}
 
     public function __invoke(LoginRequest $request): JsonResponse
@@ -59,7 +61,7 @@ class LoginController extends Controller
 
         $this->lockout->clear($email);
 
-        $plainToken = $user->createToken('tenant')->plainTextToken;
+        $plainToken = $this->sessions->issue($user, 'tenant', null, $request);
 
         $this->auditWriter->write(
             event: 'login',

@@ -12,6 +12,7 @@ use App\Modules\Branch\Services\BranchService;
 use App\Modules\Rbac\Models\Role;
 use App\Services\AuditWriter;
 use App\Services\PermissionService;
+use App\Services\UserSessionService;
 use App\Support\FrontendUrl;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Password;
@@ -33,6 +34,7 @@ final class TenantUserSupportService
     public function __construct(
         private readonly AuditWriter $auditWriter,
         private readonly PlatformEmailService $platformEmail,
+        private readonly UserSessionService $sessions,
     ) {}
 
     /**
@@ -56,11 +58,13 @@ final class TenantUserSupportService
                 ->selectRaw('user_id, max(created_at) as last_login_at')
                 ->pluck('last_login_at', 'user_id');
 
+            $sessionCounts = $this->sessions->activeCountsByUser();
+
             return User::query()
                 ->orderByDesc('is_active')
                 ->orderBy('name')
                 ->get(['id', 'name', 'email', 'is_active', 'created_at'])
-                ->map(function (User $user) use ($roleNames, $lastLogins): TenantUserResponseData {
+                ->map(function (User $user) use ($roleNames, $lastLogins, $sessionCounts): TenantUserResponseData {
                     $roles = $roleNames->get((string) $user->id, []);
                     $lastLogin = $lastLogins->get((string) $user->id);
 
@@ -69,6 +73,7 @@ final class TenantUserSupportService
                         $roles,
                         in_array(self::OWNER_ROLE, $roles, true),
                         $lastLogin !== null ? (string) $lastLogin : null,
+                        $sessionCounts[(string) $user->id] ?? 0,
                     );
                 })
                 ->values()
@@ -206,6 +211,27 @@ final class TenantUserSupportService
             tags: 'central,tenant_users',
         );
         CentralOverviewService::forget();
+    }
+
+    /**
+     * Signs the tenant user out on every device (support: "my account was taken over").
+     */
+    public function signOut(Tenant $tenant, string $userId): int
+    {
+        $result = $tenant->run(function () use ($userId): array {
+            $user = $this->findUser($userId);
+
+            return ['user_id' => (string) $user->id, 'email' => (string) $user->email, 'count' => $this->sessions->revokeAll($user)];
+        });
+
+        $this->auditWriter->write(
+            event: 'tenant_user_signed_out',
+            auditable: $tenant,
+            newValues: $result,
+            tags: 'central,tenant_users,security',
+        );
+
+        return $result['count'];
     }
 
     private function findUser(string $userId): User

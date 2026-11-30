@@ -19,6 +19,9 @@ return new class extends Migration
             $table->text('abilities')->nullable();
             $table->timestamp('last_used_at')->nullable();
             $table->timestamp('expires_at')->nullable()->index();
+            // Shown on the Active sessions list: where the sign-in came from.
+            $table->string('ip_address', 45)->nullable();
+            $table->string('user_agent', 500)->nullable();
             $table->timestamps();
         });
     }

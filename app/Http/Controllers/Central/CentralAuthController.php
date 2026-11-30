@@ -11,6 +11,7 @@ use App\Modules\Rbac\Http\Requests\LoginRequest;
 use App\Services\AuditWriter;
 use App\Services\CentralPermissionService;
 use App\Services\LoginLockoutService;
+use App\Services\UserSessionService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -22,6 +23,7 @@ class CentralAuthController extends Controller
         private readonly AuditWriter $auditWriter,
         private readonly CentralPermissionService $permissionService,
         private readonly LoginLockoutService $lockout,
+        private readonly UserSessionService $sessions,
     ) {}
 
     public function login(LoginRequest $request): JsonResponse
@@ -61,7 +63,7 @@ class CentralAuthController extends Controller
         $this->lockout->clear($email);
 
         $ttlMinutes = max(1, (int) config('security.central_token_ttl_minutes', 720));
-        $plainToken = $user->createToken('central', ['*'], now()->addMinutes($ttlMinutes))->plainTextToken;
+        $plainToken = $this->sessions->issue($user, 'central', now()->addMinutes($ttlMinutes), $request);
 
         $this->auditWriter->write(
             event: 'login',

@@ -18,6 +18,7 @@ use App\Http\Controllers\Central\TenantController;
 use App\Http\Controllers\Central\TenantModuleController;
 use App\Http\Controllers\Central\TenantUsageController;
 use App\Http\Controllers\Central\TenantUserController;
+use App\Http\Controllers\UserSessionController;
 use App\Http\Responses\ApiResponse;
 use App\Modules\Rbac\Http\Controllers\ForgotPasswordController;
 use App\Modules\Rbac\Http\Controllers\ResetPasswordController;
@@ -52,6 +53,9 @@ foreach (config('tenancy.central_domains') as $domain) {
             Route::post('/logout', [CentralAuthController::class, 'logout']);
             Route::get('/auth/me', [CentralMeController::class, 'show']);
             Route::put('/auth/me', [CentralMeController::class, 'update']);
+            Route::get('/auth/sessions', [UserSessionController::class, 'mine']);
+            Route::post('/auth/sessions/revoke-others', [UserSessionController::class, 'revokeOthers']);
+            Route::delete('/auth/sessions/{session}', [UserSessionController::class, 'revokeMine'])->whereNumber('session');
 
             // When adding check.central.permission:<resource>,<action>, add that
             // action to config/central_rbac.php for the same resource.
@@ -88,6 +92,8 @@ foreach (config('tenancy.central_domains') as $domain) {
                 ->middleware(['check.central.permission:tenant_users,edit', 'throttle:20,1']);
             Route::post('/tenants/{tenant}/users/{user}/make-owner', [TenantUserController::class, 'makeOwner'])
                 ->middleware('check.central.permission:tenant_users,edit');
+            Route::post('/tenants/{tenant}/users/{user}/sign-out', [TenantUserController::class, 'signOut'])
+                ->middleware('check.central.permission:tenant_users,edit');
 
             Route::get('/modules', [ModuleController::class, 'index'])
                 ->middleware('check.central.permission:modules,view');
@@ -113,6 +119,13 @@ foreach (config('tenancy.central_domains') as $domain) {
                 ->middleware('check.central.permission:users,edit');
             Route::delete('/users/{user}', [CentralUserController::class, 'destroy'])
                 ->middleware('check.central.permission:users,delete');
+            Route::get('/users/{user}/sessions', [UserSessionController::class, 'index'])
+                ->middleware('check.central.permission:users,view');
+            Route::post('/users/{user}/sessions/revoke-all', [UserSessionController::class, 'revokeAll'])
+                ->middleware('check.central.permission:users,edit');
+            Route::delete('/users/{user}/sessions/{session}', [UserSessionController::class, 'revoke'])
+                ->whereNumber('session')
+                ->middleware('check.central.permission:users,edit');
 
             Route::get('/roles', [CentralRoleController::class, 'index'])
                 ->middleware('check.central.permission:roles,view');

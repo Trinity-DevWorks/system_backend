@@ -113,6 +113,7 @@ use App\Modules\Treasury\Models\ExpenseVoucher;
 use App\Modules\Treasury\Models\TreasuryTransfer;
 use App\Modules\VatGroup\Models\VatGroup;
 use App\Modules\Warehouse\Models\Warehouse;
+use App\Services\UserSessionService;
 use App\Services\VirusScanning\ClamAvVirusScanner;
 use App\Services\VirusScanning\NullVirusScanner;
 use Illuminate\Cache\RateLimiting\Limit;
@@ -120,6 +121,8 @@ use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
+use Laravel\Sanctum\PersonalAccessToken;
+use Laravel\Sanctum\Sanctum;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -143,6 +146,11 @@ class AppServiceProvider extends ServiceProvider
     {
         $this->configureLoginRateLimiting();
         $this->configurePasswordResetRateLimiting();
+
+        // Active sessions: a sign-in left unused past `security.session_idle_days` stops working.
+        Sanctum::authenticateAccessTokensUsing(
+            fn (PersonalAccessToken $token, bool $isValid): bool => $isValid && ! UserSessionService::isDead($token)
+        );
 
         Relation::enforceMorphMap([
             'tenant' => Tenant::class,

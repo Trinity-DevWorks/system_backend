@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Http\Controllers\Tenant\AssignedModuleController;
 use App\Http\Controllers\Tenant\SubscriptionController;
+use App\Http\Controllers\UserSessionController;
 use App\Modules\Accounting\Budget\Http\Controllers\BudgetCheckController;
 use App\Modules\Accounting\Budget\Http\Controllers\BudgetController;
 use App\Modules\Accounting\FixedAsset\Http\Controllers\DepreciationRunController;
@@ -168,6 +169,10 @@ Route::middleware([
         Route::put('auth/me', [MeController::class, 'update']);
         Route::put('auth/me/approval-pin', [MeController::class, 'approvalPin'])->middleware('throttle:10,1');
         Route::get('auth/manager-approvers', [MeController::class, 'approvers']);
+        // Active sessions of the signed-in user (Profile).
+        Route::get('auth/sessions', [UserSessionController::class, 'mine']);
+        Route::post('auth/sessions/revoke-others', [UserSessionController::class, 'revokeOthers']);
+        Route::delete('auth/sessions/{session}', [UserSessionController::class, 'revokeMine'])->whereNumber('session');
         Route::get('branch-context', [BranchContextController::class, 'show']);
         Route::post('branch-context/switch', [BranchContextController::class, 'switch']);
 
@@ -205,6 +210,13 @@ Route::middleware([
                 ->middlewareFor(['update'], ['check.permission:users,edit'])
                 ->middlewareFor(['destroy'], ['check.permission:users,delete']);
             Route::patch('users/{user}/role', [UserRoleController::class, 'update'])
+                ->middleware('check.permission:users,edit');
+            Route::get('users/{user}/sessions', [UserSessionController::class, 'index'])
+                ->middleware('check.permission:users,view');
+            Route::post('users/{user}/sessions/revoke-all', [UserSessionController::class, 'revokeAll'])
+                ->middleware('check.permission:users,edit');
+            Route::delete('users/{user}/sessions/{session}', [UserSessionController::class, 'revoke'])
+                ->whereNumber('session')
                 ->middleware('check.permission:users,edit');
 
             // Self may manage own avatar without users.*; controller enforces self-or-permission.

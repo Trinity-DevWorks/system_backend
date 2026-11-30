@@ -7,14 +7,17 @@ namespace App\Services\Central;
 use App\Http\Responses\ApiResponse;
 use App\Models\User;
 use App\Services\CentralPermissionService;
+use App\Services\UserSessionService;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Laravel\Sanctum\PersonalAccessToken;
 
 final class CentralProfileService
 {
     public function __construct(
         private readonly CentralPermissionService $permissionService,
+        private readonly UserSessionService $sessions,
     ) {}
 
     /**
@@ -74,7 +77,9 @@ final class CentralProfileService
             $user->update($payload);
 
             if (! empty($data['password'])) {
-                $user->tokens()->delete();
+                // Other devices are signed out; this one stays signed in.
+                $current = $user->currentAccessToken();
+                $this->sessions->revokeAll($user, $current instanceof PersonalAccessToken ? (int) $current->id : null);
             }
 
             return $user->refresh();

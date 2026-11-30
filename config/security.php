@@ -44,6 +44,18 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Active sessions
+    |--------------------------------------------------------------------------
+    |
+    | A sign-in (central or tenant) not used for this many days stops working
+    | and is removed by the daily `sessions:prune` run.
+    |
+    */
+
+    'session_idle_days' => max(1, (int) env('SESSION_IDLE_DAYS', 30)),
+
+    /*
+    |--------------------------------------------------------------------------
     | Central (platform admin) API
     |--------------------------------------------------------------------------
     |

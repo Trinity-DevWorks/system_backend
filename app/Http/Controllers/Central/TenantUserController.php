@@ -38,6 +38,20 @@ class TenantUserController extends Controller
         );
     }
 
+    public function signOut(string $tenant, string $user): JsonResponse
+    {
+        $model = $this->tenants->find($tenant);
+        $count = $this->support->signOut($model, $user);
+
+        return ApiResponse::success(
+            [
+                'signed_out' => $count,
+                'users' => TenantUserResponseData::collectionToArray($this->support->list($model)),
+            ],
+            'User signed out on every device.'
+        );
+    }
+
     public function makeOwner(MakeTenantOwnerRequest $request, string $tenant, string $user): JsonResponse
     {
         $model = $this->tenants->find($tenant);
