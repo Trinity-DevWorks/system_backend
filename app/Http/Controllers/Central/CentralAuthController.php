@@ -10,6 +10,7 @@ use App\Models\User;
 use App\Modules\Rbac\Http\Requests\LoginRequest;
 use App\Services\AuditWriter;
 use App\Services\CentralPermissionService;
+use App\Services\LoginLockoutService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -20,14 +21,20 @@ class CentralAuthController extends Controller
     public function __construct(
         private readonly AuditWriter $auditWriter,
         private readonly CentralPermissionService $permissionService,
+        private readonly LoginLockoutService $lockout,
     ) {}
 
     public function login(LoginRequest $request): JsonResponse
     {
         $email = (string) $request->validated('email');
+        if (($locked = $this->lockout->lockedResponse($email)) !== null) {
+            return $locked;
+        }
+
         $user = User::query()->where('email', $email)->first();
 
         if (! $user || ! Hash::check($request->validated('password'), (string) $user->password)) {
+            $this->lockout->recordFailure($email, $user, 'auth,security,central');
             $this->auditWriter->write(
                 event: 'login_failed',
                 auditable: $user,
@@ -50,6 +57,8 @@ class CentralAuthController extends Controller
 
             return ApiResponse::forbidden('Account is inactive.', 'ACCOUNT_INACTIVE');
         }
+
+        $this->lockout->clear($email);
 
         $ttlMinutes = max(1, (int) config('security.central_token_ttl_minutes', 720));
         $plainToken = $user->createToken('central', ['*'], now()->addMinutes($ttlMinutes))->plainTextToken;

@@ -39,6 +39,8 @@ Core/global:
 Auth:
 
 - `ACCOUNT_INACTIVE` (HTTP 403) — login rejected, or authenticated request by a deactivated user (`ensure.active`)
+- `ACCOUNT_LOCKED` (HTTP 429) — central or tenant login: too many wrong passwords for this email; locked for `security.login_lockout_minutes` (default 15) after `login_lockout_max_attempts` (default 5). `data.params.minutes` = minutes left. Cleared by a successful login or a password reset.
+- `LOGIN_THROTTLED` (HTTP 429) — central or tenant login: too many attempts from this IP (`security.login_rate_limit_per_minute`); try again in a minute.
 - `PASSWORD_RESET_FAILED` (HTTP 422)
 - `PASSWORD_UNCHANGED` (HTTP 422) — new password matches the current password
 

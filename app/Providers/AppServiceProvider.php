@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Providers;
 
 use App\Contracts\VirusScanner;
+use App\Http\Responses\ApiResponse;
 use App\Models\Attachment;
 use App\Models\Audit;
 use App\Models\Central\CentralPermission;
@@ -259,7 +260,17 @@ class AppServiceProvider extends ServiceProvider
         RateLimiter::for('login', function (Request $request) {
             $perMinute = (int) config('security.login_rate_limit_per_minute', 10);
 
-            return Limit::perMinute(max(1, $perMinute))->by($request->ip());
+            return Limit::perMinute(max(1, $perMinute))
+                ->by($request->ip())
+                ->response(fn (Request $request, array $headers) => ApiResponse::error(
+                    'Too many sign-in attempts from this network. Try again in a minute.',
+                    429,
+                    null,
+                    [],
+                    null,
+                    null,
+                    'LOGIN_THROTTLED',
+                )->withHeaders($headers));
         });
     }
 
