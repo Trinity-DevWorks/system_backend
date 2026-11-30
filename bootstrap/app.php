@@ -7,6 +7,7 @@ use App\Http\Middleware\EnsureTenantActive;
 use App\Http\Middleware\EnsureUserIsActive;
 use App\Http\Middleware\ResolveActiveBranch;
 use App\Http\Responses\ApiResponse;
+use App\Services\Central\SystemHealthService;
 use App\Support\Database\QueryExceptionMapper;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
@@ -19,6 +20,7 @@ use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Exceptions\PostTooLargeException;
 use Illuminate\Http\Middleware\HandleCors;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
@@ -42,11 +44,17 @@ return Application::configure(basePath: dirname(__DIR__))
         $schedule->command('fixed-assets:depreciate')->monthlyOn(1, '03:00')->withoutOverlapping();
         $schedule->command('accounting:run-periodic')->dailyAt((string) config('accounting.recurring.run_hour', '01:00'))->withoutOverlapping()->onOneServer();
         $schedule->command('prices:apply-scheduled')->dailyAt('00:20')->withoutOverlapping();
-        // Suspend tenants whose subscription end date has passed (central plans).
         // Central Usage page numbers (see tenants:refresh-usage).
         $schedule->command('tenants:refresh-usage')->hourly()->withoutOverlapping()->onOneServer();
+        // Suspend tenants whose subscription end date has passed (central plans).
         $schedule->command('tenants:expire-subscriptions')->dailyAt('00:10')->withoutOverlapping()->onOneServer();
+        // Remove expired and idle sign-ins (Active sessions).
         $schedule->command('sessions:prune')->dailyAt('03:30')->withoutOverlapping()->onOneServer();
+        // System health: proves the scheduler is running (read by the central System health page).
+        $schedule->call(fn () => Cache::forever(SystemHealthService::SCHEDULER_HEARTBEAT_KEY, time()))
+            ->everyMinute()
+            ->name('system-health-heartbeat')
+            ->onOneServer();
     })
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->append(HandleCors::class);

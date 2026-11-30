@@ -43,6 +43,7 @@ Auth:
 - `LOGIN_THROTTLED` (HTTP 429) — central or tenant login: too many attempts from this IP (`security.login_rate_limit_per_minute`); try again in a minute.
 - `SESSION_NOT_FOUND` (HTTP 404) — `auth/sessions/{id}` or `users/{user}/sessions/{id}` (central and tenant): no such signed-in session for that user (already signed out or expired).
 - `SESSION_IS_CURRENT` (HTTP 422) — `DELETE auth/sessions/{id}` on the session making the request; use logout instead.
+- `FAILED_JOB_NOT_FOUND` (HTTP 404) — central `system-health/failed-jobs/{id}` retry or delete: no failed job with that id (already retried or deleted).
 - `PASSWORD_RESET_FAILED` (HTTP 422)
 - `PASSWORD_UNCHANGED` (HTTP 422) — new password matches the current password
 

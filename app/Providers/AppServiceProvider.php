@@ -113,12 +113,15 @@ use App\Modules\Treasury\Models\ExpenseVoucher;
 use App\Modules\Treasury\Models\TreasuryTransfer;
 use App\Modules\VatGroup\Models\VatGroup;
 use App\Modules\Warehouse\Models\Warehouse;
+use App\Services\Central\SystemHealthService;
 use App\Services\UserSessionService;
 use App\Services\VirusScanning\ClamAvVirusScanner;
 use App\Services\VirusScanning\NullVirusScanner;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Laravel\Sanctum\PersonalAccessToken;
@@ -146,6 +149,9 @@ class AppServiceProvider extends ServiceProvider
     {
         $this->configureLoginRateLimiting();
         $this->configurePasswordResetRateLimiting();
+
+        // System health: when the queue worker last finished a job (central System health page).
+        Queue::after(fn () => Cache::forever(SystemHealthService::QUEUE_LAST_PROCESSED_KEY, time()));
 
         // Active sessions: a sign-in left unused past `security.session_idle_days` stops working.
         Sanctum::authenticateAccessTokensUsing(

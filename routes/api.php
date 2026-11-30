@@ -14,6 +14,7 @@ use App\Http\Controllers\Central\ModuleController;
 use App\Http\Controllers\Central\PlanController;
 use App\Http\Controllers\Central\PlatformBrandingController;
 use App\Http\Controllers\Central\PlatformEmailController;
+use App\Http\Controllers\Central\SystemHealthController;
 use App\Http\Controllers\Central\TenantController;
 use App\Http\Controllers\Central\TenantModuleController;
 use App\Http\Controllers\Central\TenantUsageController;
@@ -108,6 +109,21 @@ foreach (config('tenancy.central_domains') as $domain) {
                 ->middleware('check.central.permission:plans,edit');
             Route::delete('/plans/{plan}', [PlanController::class, 'destroy'])
                 ->middleware('check.central.permission:plans,delete');
+
+            Route::get('/system-health', [SystemHealthController::class, 'show'])
+                ->middleware('check.central.permission:system_health,view');
+            Route::get('/system-health/failed-jobs', [SystemHealthController::class, 'failedJobs'])
+                ->middleware('check.central.permission:system_health,view');
+            Route::post('/system-health/failed-jobs/retry-all', [SystemHealthController::class, 'retryAll'])
+                ->middleware('check.central.permission:system_health,edit');
+            Route::delete('/system-health/failed-jobs', [SystemHealthController::class, 'destroyAll'])
+                ->middleware('check.central.permission:system_health,edit');
+            Route::post('/system-health/failed-jobs/{job}/retry', [SystemHealthController::class, 'retry'])
+                ->whereUuid('job')
+                ->middleware('check.central.permission:system_health,edit');
+            Route::delete('/system-health/failed-jobs/{job}', [SystemHealthController::class, 'destroy'])
+                ->whereUuid('job')
+                ->middleware('check.central.permission:system_health,edit');
 
             Route::get('/users', [CentralUserController::class, 'index'])
                 ->middleware('check.central.permission:users,view');

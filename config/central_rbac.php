@@ -35,5 +35,7 @@ return [
         'audits' => ['label' => 'Central Audit Log', 'actions' => ['view', 'export']],
         'platform_settings' => ['label' => 'Platform Settings', 'actions' => ['view', 'edit']],
         'platform_email' => ['label' => 'Platform Email', 'actions' => ['view', 'edit']],
+        // edit = retry / delete failed background jobs.
+        'system_health' => ['label' => 'System Health', 'actions' => ['view', 'edit']],
     ],
 ];
