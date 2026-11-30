@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Central;
 
+use App\DTOs\Central\TenantUserResponseData;
 use App\Models\Audit;
 use App\Models\Tenant;
 use App\Models\User;
@@ -12,7 +13,6 @@ use App\Modules\Rbac\Models\Role;
 use App\Services\AuditWriter;
 use App\Services\PermissionService;
 use App\Support\FrontendUrl;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Password;
 use Stancl\Tenancy\Database\Models\Domain;
@@ -36,7 +36,7 @@ final class TenantUserSupportService
     ) {}
 
     /**
-     * @return list<array{id: string, name: string, email: string, is_active: bool, is_owner: bool, roles: list<string>, last_login_at: string|null, created_at: string|null}>
+     * @return list<TenantUserResponseData>
      */
     public function list(Tenant $tenant): array
     {
@@ -60,20 +60,16 @@ final class TenantUserSupportService
                 ->orderByDesc('is_active')
                 ->orderBy('name')
                 ->get(['id', 'name', 'email', 'is_active', 'created_at'])
-                ->map(function (User $user) use ($roleNames, $lastLogins): array {
+                ->map(function (User $user) use ($roleNames, $lastLogins): TenantUserResponseData {
                     $roles = $roleNames->get((string) $user->id, []);
                     $lastLogin = $lastLogins->get((string) $user->id);
 
-                    return [
-                        'id' => (string) $user->id,
-                        'name' => (string) $user->name,
-                        'email' => (string) $user->email,
-                        'is_active' => (bool) $user->is_active,
-                        'is_owner' => in_array(self::OWNER_ROLE, $roles, true),
-                        'roles' => $roles,
-                        'last_login_at' => $lastLogin !== null ? Carbon::parse((string) $lastLogin)->toIso8601String() : null,
-                        'created_at' => $user->created_at?->toIso8601String(),
-                    ];
+                    return TenantUserResponseData::fromModel(
+                        $user,
+                        $roles,
+                        in_array(self::OWNER_ROLE, $roles, true),
+                        $lastLogin !== null ? (string) $lastLogin : null,
+                    );
                 })
                 ->values()
                 ->all();

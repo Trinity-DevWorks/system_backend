@@ -164,8 +164,9 @@ Artisan::command('central:sync-rbac', function () {
 |--------------------------------------------------------------------------
 | Subscription plans
 |--------------------------------------------------------------------------
-| central:sync-plans — creates the "Unlimited" plan if no plan exists and puts every
-| tenant without a plan on it (run once after deploying plans; safe to repeat).
+| central:sync-plans — syncs the module catalog, creates the "Unlimited" plan if no plan exists,
+| keeps "Unlimited" on every module, and puts every tenant without a plan on it. Run after
+| deploying (e.g. when a module such as Reports is added); safe to repeat.
 | tenants:expire-subscriptions — suspends active tenants whose subscription ended;
 | daily schedule in bootstrap/app.php.
 */
@@ -173,7 +174,7 @@ Artisan::command('central:sync-plans', function () {
     $plan = app(PlanService::class)->ensureDefaultPlan();
 
     $this->info("Every tenant has a plan (default: {$plan->name}).");
-})->purpose('Create the default plan when none exists and assign it to tenants without a plan');
+})->purpose('Sync modules, keep the Unlimited plan on every module, and give tenants without a plan the default plan');
 
 Artisan::command('tenants:refresh-usage', function () {
     $result = app(TenantUsageService::class)->refreshAll();

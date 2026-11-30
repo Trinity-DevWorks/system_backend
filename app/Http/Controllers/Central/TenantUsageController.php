@@ -34,7 +34,7 @@ class TenantUsageController extends Controller
                 is_string($status) && $status !== '' ? $status : null,
                 ListPagination::perPage($request)
             ),
-            fn (Tenant $tenant): array => TenantUsageResponseData::fromModel($tenant),
+            fn (Tenant $tenant): array => TenantUsageResponseData::fromModel($tenant)->toArray(),
             'Tenant usage fetched successfully.'
         );
     }
@@ -51,7 +51,7 @@ class TenantUsageController extends Controller
         $this->usage->refresh($model);
 
         return ApiResponse::success(
-            TenantUsageResponseData::fromModel($model->load(['domains', 'plan', 'usage'])),
+            TenantUsageResponseData::fromModel($model->load(['domains', 'plan', 'usage']))->toArray(),
             'Tenant usage refreshed.'
         );
     }

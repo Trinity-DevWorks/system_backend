@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Central;
 
+use App\DTOs\Central\TenantUserResponseData;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Central\MakeTenantOwnerRequest;
 use App\Http\Responses\ApiResponse;
@@ -24,7 +25,7 @@ class TenantUserController extends Controller
     public function index(string $tenant): JsonResponse
     {
         return ApiResponse::success(
-            $this->support->list($this->tenants->find($tenant)),
+            TenantUserResponseData::collectionToArray($this->support->list($this->tenants->find($tenant))),
             'Tenant users fetched successfully.'
         );
     }
@@ -43,7 +44,10 @@ class TenantUserController extends Controller
         $this->support->makeOwner($model, $user, (bool) $request->validated('demote_others'));
 
         return ApiResponse::success(
-            ['users' => $this->support->list($model), 'owner' => $this->tenants->owner($model)],
+            [
+                'users' => TenantUserResponseData::collectionToArray($this->support->list($model)),
+                'owner' => $this->tenants->owner($model),
+            ],
             'Tenant owner updated.'
         );
     }

@@ -8,6 +8,7 @@ use App\Enums\BillingCycle;
 use App\Models\Central\Plan;
 use App\Models\Module;
 use App\Models\Tenant;
+use App\Services\ModuleEntitlementService;
 use App\Support\ListPagination;
 use App\Support\TenantReferenceCache;
 use Illuminate\Database\Eloquent\Collection;
@@ -24,6 +25,7 @@ final class PlanService
 
     public function __construct(
         private readonly TenantSubscriptionService $subscriptions,
+        private readonly ModuleEntitlementService $modules,
     ) {}
 
     public static function forgetListCache(): void
@@ -116,13 +118,28 @@ final class PlanService
     }
 
     /**
-     * Seeds the "Unlimited" plan (every module, no limits) when no plan exists, and puts
-     * every tenant without a plan on it. Safe to run repeatedly.
+     * Syncs the module catalog, seeds the "Unlimited" plan (every module, no limits) when no plan
+     * exists, keeps the "Unlimited" plan on every module (so a module added later, like Reports,
+     * reaches its tenants), and puts every tenant without a plan on it. Safe to run repeatedly.
      */
     public function ensureDefaultPlan(): Plan
     {
-        $plan = Plan::query()->where('name', Plan::DEFAULT_PLAN_NAME)->first()
-            ?? Plan::query()->orderBy('sort_order')->orderBy('id')->first();
+        $this->modules->syncCatalog();
+
+        $unlimited = Plan::query()->where('name', Plan::DEFAULT_PLAN_NAME)->first();
+        if ($unlimited !== null) {
+            $all = Module::query()->orderBy('code')->pluck('code')->map(fn ($c): string => (string) $c)->all();
+            if ($unlimited->load('modules')->moduleCodes() !== $all) {
+                $unlimited->modules()->sync($all);
+                $unlimited->load('modules');
+                Tenant::query()->where('plan_id', $unlimited->id)->each(
+                    fn (Tenant $tenant) => $this->subscriptions->syncModulesFromPlan($tenant, $unlimited)
+                );
+                self::forgetListCache();
+            }
+        }
+
+        $plan = $unlimited ?? Plan::query()->orderBy('sort_order')->orderBy('id')->first();
 
         if ($plan === null) {
             $plan = Plan::query()->create([

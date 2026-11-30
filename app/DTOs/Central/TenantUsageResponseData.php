@@ -14,14 +14,27 @@ use Stancl\Tenancy\Database\Models\Domain;
  * One row of the central Usage page: the tenant, its plan limits (null = unlimited) and the last
  * collected usage (`usage` null = not collected yet).
  */
-final class TenantUsageResponseData
+readonly class TenantUsageResponseData
 {
     private const BYTES_PER_MB = 1048576;
 
     /**
-     * @return array<string, mixed>
+     * @param  array{id: int, name: string}|null  $plan
+     * @param  array<string, int|null>  $limits
+     * @param  array<string, mixed>|null  $usage
      */
-    public static function fromModel(Tenant $tenant): array
+    public function __construct(
+        public string $id,
+        public ?string $name,
+        public string $status,
+        public ?string $primaryDomain,
+        public ?array $plan,
+        public ?string $subscriptionEndsAt,
+        public array $limits,
+        public ?array $usage,
+    ) {}
+
+    public static function fromModel(Tenant $tenant): self
     {
         $plan = $tenant->relationLoaded('plan') ? $tenant->plan : null;
         $snapshot = $tenant->relationLoaded('usage') ? $tenant->usage : null;
@@ -31,20 +44,35 @@ final class TenantUsageResponseData
             ? $tenant->status->value
             : (string) ($tenant->status ?? TenantStatus::Active->value);
 
-        $limits = array_combine(
-            Plan::LIMITS,
-            array_map(fn (string $key): ?int => $plan instanceof Plan ? $plan->limit($key) : null, Plan::LIMITS)
+        return new self(
+            id: (string) $tenant->id,
+            name: $tenant->name !== null ? (string) $tenant->name : null,
+            status: $status,
+            primaryDomain: $domain instanceof Domain ? (string) $domain->domain : null,
+            plan: $plan instanceof Plan ? ['id' => (int) $plan->id, 'name' => (string) $plan->name] : null,
+            subscriptionEndsAt: $tenant->subscription_ends_at?->toDateString(),
+            limits: array_combine(
+                Plan::LIMITS,
+                array_map(fn (string $key): ?int => $plan instanceof Plan ? $plan->limit($key) : null, Plan::LIMITS)
+            ),
+            usage: $snapshot instanceof TenantUsageSnapshot ? self::usage($snapshot) : null,
         );
+    }
 
+    /**
+     * @return array<string, mixed>
+     */
+    public function toArray(): array
+    {
         return [
-            'id' => (string) $tenant->id,
-            'name' => $tenant->name,
-            'status' => $status,
-            'primary_domain' => $domain instanceof Domain ? (string) $domain->domain : null,
-            'plan' => $plan instanceof Plan ? ['id' => (int) $plan->id, 'name' => (string) $plan->name] : null,
-            'subscription_ends_at' => $tenant->subscription_ends_at?->toDateString(),
-            'limits' => $limits,
-            'usage' => $snapshot instanceof TenantUsageSnapshot ? self::usage($snapshot) : null,
+            'id' => $this->id,
+            'name' => $this->name,
+            'status' => $this->status,
+            'primary_domain' => $this->primaryDomain,
+            'plan' => $this->plan,
+            'subscription_ends_at' => $this->subscriptionEndsAt,
+            'limits' => $this->limits,
+            'usage' => $this->usage,
         ];
     }
 
