@@ -22,7 +22,9 @@ use App\Modules\Rbac\Models\Role;
 use App\Modules\RecurringEntry\Enums\RecurringTemplateStatus;
 use App\Modules\RecurringEntry\Models\RecurringTemplate;
 use App\Modules\RecurringEntry\Services\RecurringGenerationService;
+use App\Services\Central\AnnouncementService;
 use App\Services\Central\PlanService;
+use App\Services\Central\SystemHealthAlertService;
 use App\Services\Central\TenantSubscriptionService;
 use App\Services\Central\TenantUsageService;
 use App\Services\ModuleEntitlementService;
@@ -191,6 +193,41 @@ Artisan::command('tenants:expire-subscriptions', function () {
 
     $this->info($expired === [] ? 'No expired subscriptions.' : 'Suspended: '.implode(', ', $expired));
 })->purpose('Suspend active tenants whose subscription end date has passed');
+
+/*
+|--------------------------------------------------------------------------
+| system-health:alerts
+|--------------------------------------------------------------------------
+|
+| Runs the System health checks and emails the chosen platform admins when a
+| check turns red, while it stays red (reminder), and when it is fixed.
+| Every 5 minutes in bootstrap/app.php. Settings: central System health page.
+|
+*/
+Artisan::command('system-health:alerts', function (): void {
+    $result = app(SystemHealthAlertService::class)->evaluate();
+    $this->info(sprintf(
+        'New: %s. Reminders: %s. Recovered: %s. Emails sent: %d.',
+        implode(', ', $result['new']) ?: 'none',
+        implode(', ', $result['reminders']) ?: 'none',
+        implode(', ', $result['recovered']) ?: 'none',
+        $result['sent'],
+    ));
+})->purpose('Email the platform admins about red System health checks');
+
+/*
+|--------------------------------------------------------------------------
+| announcements:send-emails
+|--------------------------------------------------------------------------
+|
+| Queues the email copy of announcements that just went live (saving one
+| that is already live queues it right away). Every minute in bootstrap/app.php.
+|
+*/
+Artisan::command('announcements:send-emails', function (): void {
+    $count = app(AnnouncementService::class)->dispatchDueEmails();
+    $this->info("Queued {$count} announcement email(s).");
+})->purpose('Queue the email copy of announcements that went live');
 
 /*
 |--------------------------------------------------------------------------

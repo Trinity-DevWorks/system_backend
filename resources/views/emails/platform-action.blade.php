@@ -16,6 +16,7 @@
                 {!! nl2br(e($bodyText)) !!}
             </td>
         </tr>
+        @if ($actionUrl !== '')
         <tr>
             <td style="padding:16px 32px 8px;text-align:center;">
                 <a href="{{ $actionUrl }}" style="display:inline-block;padding:12px 24px;background:#b91c1c;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:bold;font-size:15px;">{{ $actionText }}</a>
@@ -27,6 +28,7 @@
                 <a href="{{ $actionUrl }}" style="color:#6b7280;">{{ $actionUrl }}</a>
             </td>
         </tr>
+        @endif
         <tr>
             <td style="padding:14px 32px;border-top:1px solid #e5e7eb;font-size:12px;color:#6b7280;text-align:{{ $rtl ? 'right' : 'left' }};">
                 {{ __('platform_emails.sent_by', ['platform' => $platformName]) }}

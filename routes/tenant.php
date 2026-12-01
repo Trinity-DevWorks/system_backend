@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Http\Controllers\AnnouncementFeedController;
 use App\Http\Controllers\Central\PlatformMaintenanceController;
 use App\Http\Controllers\Tenant\AssignedModuleController;
 use App\Http\Controllers\Tenant\SubscriptionController;
@@ -184,6 +185,9 @@ Route::middleware([
         Route::get('auth/sessions', [UserSessionController::class, 'mine']);
         Route::post('auth/sessions/revoke-others', [UserSessionController::class, 'revokeOthers']);
         Route::delete('auth/sessions/{session}', [UserSessionController::class, 'revokeMine'])->whereNumber('session');
+        // Central announcements for this user (banner + "What's new").
+        Route::get('announcements', [AnnouncementFeedController::class, 'index']);
+        Route::post('announcements/mark', [AnnouncementFeedController::class, 'mark'])->middleware('throttle:60,1');
         Route::get('branch-context', [BranchContextController::class, 'show']);
         Route::post('branch-context/switch', [BranchContextController::class, 'switch']);
 

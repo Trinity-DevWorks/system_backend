@@ -163,6 +163,67 @@ final class PlatformEmailService
         return true;
     }
 
+    /**
+     * Emails the copy of a central announcement through the platform mailbox.
+     * Returns false when the mailbox is not ready or the send fails.
+     */
+    public function sendAnnouncement(string $to, string $title, string $body, string $linkText, string $linkUrl, string $locale): bool
+    {
+        $platform = $this->platformName();
+        $locale = in_array($locale, PlatformEmailTemplateService::LOCALES, true) ? $locale : 'en';
+
+        return $this->sendMessage(
+            to: $to,
+            subject: $title !== '' ? $title : (string) __('platform_emails.announcement_subject', ['platform' => $platform], $locale),
+            body: trim(($title !== '' ? $title."\n\n" : '').$body),
+            actionText: $linkUrl === '' ? '' : ($linkText !== '' ? $linkText : (string) __('platform_emails.action_open', ['platform' => $platform], $locale)),
+            actionUrl: $linkUrl,
+            locale: $locale,
+            context: 'Announcement email',
+        );
+    }
+
+    /**
+     * A platform email with a text and an optional button, sent right away (not queued).
+     * Returns false (and logs why) when the mailbox is not ready or the send fails.
+     */
+    public function sendMessage(string $to, string $subject, string $body, string $actionText, string $actionUrl, string $locale, string $context): bool
+    {
+        $settings = $this->settings();
+        if (! $settings->isReady()) {
+            Log::warning("{$context} not sent: the platform mailbox is not configured.");
+
+            return false;
+        }
+
+        $locale = in_array($locale, PlatformEmailTemplateService::LOCALES, true) ? $locale : 'en';
+        $platform = $this->platformName();
+
+        $mail = (new PlatformActionMail(
+            subjectLine: $subject,
+            bodyText: $body,
+            actionText: $actionUrl === '' ? '' : $actionText,
+            actionUrl: $actionUrl,
+            platformName: $platform,
+            locale: $locale,
+        ))
+            ->to($to)
+            ->from((string) $settings->from_address, $settings->from_name ?: $platform);
+        if (filled($settings->reply_to)) {
+            $mail->replyTo((string) $settings->reply_to);
+        }
+
+        try {
+            $this->mailer($settings)->send($mail);
+        } catch (\Throwable $e) {
+            Log::warning("{$context} failed", ['error' => SmtpMailbox::cleanError($e, $settings->password)]);
+
+            return false;
+        }
+
+        return true;
+    }
+
     private function mailer(PlatformEmailSetting $s): Mailer
     {
         return $this->mailers->make((string) $s->host, $s->port, (string) $s->encryption, $s->username, $s->password);

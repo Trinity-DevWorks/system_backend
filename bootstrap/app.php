@@ -50,6 +50,11 @@ return Application::configure(basePath: dirname(__DIR__))
         // Suspend tenants whose subscription end date has passed (central plans).
         $schedule->command('tenants:expire-subscriptions')->dailyAt('00:10')->withoutOverlapping()->onOneServer();
         // Remove expired and idle sign-ins (Active sessions).
+        // System health email alerts. No overlap lock on purpose: the lock lives in Redis, and Redis
+        // being down is one of the things this reports.
+        $schedule->command('system-health:alerts')->everyFiveMinutes();
+        // Email copies of announcements that start later.
+        $schedule->command('announcements:send-emails')->everyMinute()->withoutOverlapping()->onOneServer();
         $schedule->command('sessions:prune')->dailyAt('03:30')->withoutOverlapping()->onOneServer();
         // System health: proves the scheduler is running (read by the central System health page).
         $schedule->call(fn () => Cache::forever(SystemHealthService::SCHEDULER_HEARTBEAT_KEY, time()))

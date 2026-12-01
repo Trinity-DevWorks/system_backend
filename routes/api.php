@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Http\Controllers\Central\AnnouncementController;
 use App\Http\Controllers\Central\CentralAuditController;
 use App\Http\Controllers\Central\CentralAuthController;
 use App\Http\Controllers\Central\CentralMeController;
@@ -113,6 +114,12 @@ foreach (config('tenancy.central_domains') as $domain) {
 
             Route::get('/system-health', [SystemHealthController::class, 'show'])
                 ->middleware('check.central.permission:system_health,view');
+            Route::get('/system-health/alerts', [SystemHealthController::class, 'alerts'])
+                ->middleware('check.central.permission:system_health,view');
+            Route::put('/system-health/alerts', [SystemHealthController::class, 'updateAlerts'])
+                ->middleware('check.central.permission:system_health,edit');
+            Route::post('/system-health/alerts/test', [SystemHealthController::class, 'testAlert'])
+                ->middleware(['check.central.permission:system_health,edit', 'throttle:5,1,health-alert-test']);
             Route::get('/system-health/failed-jobs', [SystemHealthController::class, 'failedJobs'])
                 ->middleware('check.central.permission:system_health,view');
             Route::post('/system-health/failed-jobs/retry-all', [SystemHealthController::class, 'retryAll'])
@@ -184,6 +191,26 @@ foreach (config('tenancy.central_domains') as $domain) {
                 ->middleware('check.central.permission:maintenance,view');
             Route::put('/platform-maintenance', [PlatformMaintenanceController::class, 'update'])
                 ->middleware('check.central.permission:maintenance,edit');
+
+            Route::get('/announcements', [AnnouncementController::class, 'index'])
+                ->middleware('check.central.permission:announcements,view');
+            Route::post('/announcements', [AnnouncementController::class, 'store'])
+                ->middleware('check.central.permission:announcements,add');
+            Route::get('/announcements/{announcement}', [AnnouncementController::class, 'show'])
+                ->whereNumber('announcement')
+                ->middleware('check.central.permission:announcements,view');
+            Route::get('/announcements/{announcement}/stats', [AnnouncementController::class, 'stats'])
+                ->whereNumber('announcement')
+                ->middleware('check.central.permission:announcements,view');
+            Route::put('/announcements/{announcement}', [AnnouncementController::class, 'update'])
+                ->whereNumber('announcement')
+                ->middleware('check.central.permission:announcements,edit');
+            Route::post('/announcements/{announcement}/publish', [AnnouncementController::class, 'publish'])
+                ->whereNumber('announcement')
+                ->middleware('check.central.permission:announcements,edit');
+            Route::delete('/announcements/{announcement}', [AnnouncementController::class, 'destroy'])
+                ->whereNumber('announcement')
+                ->middleware('check.central.permission:announcements,delete');
 
             Route::get('/platform-email', [PlatformEmailController::class, 'show'])
                 ->middleware('check.central.permission:platform_email,view');

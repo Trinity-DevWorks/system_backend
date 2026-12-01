@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Central;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Central\UpdateHealthAlertRequest;
 use App\Http\Responses\ApiResponse;
 use App\Models\User;
 use App\Services\AuditWriter;
+use App\Services\Central\PlatformEmailService;
+use App\Services\Central\SystemHealthAlertService;
 use App\Services\Central\SystemHealthService;
 use App\Support\ListPagination;
 use Illuminate\Http\JsonResponse;
@@ -21,7 +24,34 @@ class SystemHealthController extends Controller
     public function __construct(
         private readonly SystemHealthService $health,
         private readonly AuditWriter $auditWriter,
+        private readonly SystemHealthAlertService $alerts,
+        private readonly PlatformEmailService $platformEmail,
     ) {}
+
+    /** Email alert settings (who gets them) and the checks that are red now. */
+    public function alerts(): JsonResponse
+    {
+        return ApiResponse::success($this->alerts->payload($this->alerts->settings()), 'Alert settings fetched successfully.');
+    }
+
+    public function updateAlerts(UpdateHealthAlertRequest $request): JsonResponse
+    {
+        if ($request->boolean('is_enabled') && ! $this->platformEmail->isReady()) {
+            abort(422, 'Set up the platform email (Settings → Email) to send alerts.', ['X-Error-Code' => 'EMAIL_NOT_CONFIGURED']);
+        }
+
+        return ApiResponse::success($this->alerts->payload($this->alerts->update($request->validated())), 'Alert settings saved.');
+    }
+
+    public function testAlert(): JsonResponse
+    {
+        $result = $this->alerts->sendTest();
+        if ($result['sent'] === 0) {
+            abort(422, 'The test alert could not be sent. Check Settings → Email.', ['X-Error-Code' => 'EMAIL_TEST_FAILED']);
+        }
+
+        return ApiResponse::success($result, 'Test alert sent.');
+    }
 
     public function show(): JsonResponse
     {

@@ -8,12 +8,14 @@ use App\Contracts\VirusScanner;
 use App\Http\Responses\ApiResponse;
 use App\Models\Attachment;
 use App\Models\Audit;
+use App\Models\Central\Announcement;
 use App\Models\Central\CentralPermission;
 use App\Models\Central\CentralRole;
 use App\Models\Central\Plan;
 use App\Models\Central\PlatformBranding;
 use App\Models\Central\PlatformEmailSetting;
 use App\Models\Central\PlatformEmailTemplate;
+use App\Models\Central\PlatformHealthAlert;
 use App\Models\Central\PlatformMaintenance;
 use App\Models\DocumentNumberSetting;
 use App\Models\PrintSetting;
@@ -265,6 +267,8 @@ class AppServiceProvider extends ServiceProvider
             'central_permission' => CentralPermission::class,
             'platform_branding' => PlatformBranding::class,
             'platform_maintenance' => PlatformMaintenance::class,
+            'announcement' => Announcement::class,
+            'platform_health_alert' => PlatformHealthAlert::class,
             'plan' => Plan::class,
             'platform_email_setting' => PlatformEmailSetting::class,
             'platform_email_template' => PlatformEmailTemplate::class,
