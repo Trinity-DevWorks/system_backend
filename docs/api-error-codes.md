@@ -44,6 +44,7 @@ Auth:
 - `SESSION_NOT_FOUND` (HTTP 404) — `auth/sessions/{id}` or `users/{user}/sessions/{id}` (central and tenant): no such signed-in session for that user (already signed out or expired).
 - `SESSION_IS_CURRENT` (HTTP 422) — `DELETE auth/sessions/{id}` on the session making the request; use logout instead.
 - `FAILED_JOB_NOT_FOUND` (HTTP 404) — central `system-health/failed-jobs/{id}` retry or delete: no failed job with that id (already retried or deleted).
+- `TENANT_MAINTENANCE` (HTTP 503) — every tenant route (login included) while central maintenance mode is active for the tenant. `data` = `{state, message_en, message_ar, starts_at, ends_at}`. `GET maintenance-status` (tenant host, no sign-in) stays open.
 - `PASSWORD_RESET_FAILED` (HTTP 422)
 - `PASSWORD_UNCHANGED` (HTTP 422) — new password matches the current password
 

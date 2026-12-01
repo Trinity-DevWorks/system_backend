@@ -14,6 +14,7 @@ use App\Http\Controllers\Central\ModuleController;
 use App\Http\Controllers\Central\PlanController;
 use App\Http\Controllers\Central\PlatformBrandingController;
 use App\Http\Controllers\Central\PlatformEmailController;
+use App\Http\Controllers\Central\PlatformMaintenanceController;
 use App\Http\Controllers\Central\SystemHealthController;
 use App\Http\Controllers\Central\TenantController;
 use App\Http\Controllers\Central\TenantModuleController;
@@ -178,6 +179,11 @@ foreach (config('tenancy.central_domains') as $domain) {
                 ->middleware('check.central.permission:platform_settings,edit');
             Route::delete('/platform-settings/logo', [PlatformBrandingController::class, 'destroyLogo'])
                 ->middleware('check.central.permission:platform_settings,edit');
+
+            Route::get('/platform-maintenance', [PlatformMaintenanceController::class, 'show'])
+                ->middleware('check.central.permission:maintenance,view');
+            Route::put('/platform-maintenance', [PlatformMaintenanceController::class, 'update'])
+                ->middleware('check.central.permission:maintenance,edit');
 
             Route::get('/platform-email', [PlatformEmailController::class, 'show'])
                 ->middleware('check.central.permission:platform_email,view');

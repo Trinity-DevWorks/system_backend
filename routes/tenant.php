@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Http\Controllers\Central\PlatformMaintenanceController;
 use App\Http\Controllers\Tenant\AssignedModuleController;
 use App\Http\Controllers\Tenant\SubscriptionController;
 use App\Http\Controllers\UserSessionController;
@@ -137,11 +138,21 @@ use Stancl\Tenancy\Middleware\PreventAccessFromCentralDomains;
 |
 */
 
+// Public, outside the maintenance block: the tenant app polls it to show the maintenance
+// page / warning banner and to know when maintenance is over.
+Route::middleware([
+    'api',
+    InitializeTenancyByDomain::class,
+    PreventAccessFromCentralDomains::class,
+    'throttle:60,1',
+])->get('maintenance-status', [PlatformMaintenanceController::class, 'status']);
+
 Route::middleware([
     'api',
     InitializeTenancyByDomain::class,
     PreventAccessFromCentralDomains::class,
     'ensure.tenant.active',
+    'ensure.tenant.not-maintenance',
 ])->group(function () {
     Route::get('/', function () {
         return response()->json([

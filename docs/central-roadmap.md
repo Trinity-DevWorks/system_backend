@@ -15,7 +15,6 @@ When one is built, move it to "Done" with the date.
 
 | Feature | What it does | Notes |
 |---|---|---|
-| Maintenance mode | Show a "down for maintenance" message on all tenants, or chosen ones, during updates. Central stays usable. | |
 | Announcements | Central writes a message that appears as a banner inside tenants ("New feature…", "Planned downtime Friday 10pm"). | Choose who sees it: all tenants, or a plan / chosen tenants. |
 | Default settings for new tenants | Default language, currency, timezone, etc. applied when a tenant is created. | |
 | Tenant backup / export | Download one tenant's data (support, or when a customer leaves). | |
@@ -23,6 +22,7 @@ When one is built, move it to "Done" with the date.
 
 ## Done
 
+- 2026-12-01 — Maintenance mode (all or chosen tenants, message in English / Arabic, optional start with warning banner and optional end).
 - 2026-12-01 — System health page (database, Redis, queue, scheduler, mail, live updates, disk, failed jobs with retry / delete).
 - 2026-12-01 — Active sessions (see and sign out devices; idle sessions expire after 30 days).
 - 2026-11-30 — Login protection (account locked for 15 minutes after 5 wrong passwords).
