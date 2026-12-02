@@ -1,23 +1,97 @@
-# Production-shaped local stack for the Laravel API.
-# Frontend is optional: clone system_frontend as a sibling and use profile `with-frontend`.
+# Full stack for a test environment: API, queue, scheduler, Reverb, PostgreSQL, Redis and the frontend.
 #
-#   docker compose up -d
-#   docker compose --profile with-frontend up -d
+#   docker compose up -d --build                 # everything
+#   docker compose exec app php artisan db:seed --force   # demo tenant (first time only)
 #
-# Database matches the project default driver: PostgreSQL (Stancl uses schemas per tenant).
-# See docs/deployment.md
+# Needs a `.env` next to this file with at least APP_KEY (the app, queue, scheduler and
+# Reverb must share one key). REVERB_APP_ID / _KEY / _SECRET are read from it too.
+# The frontend is the sibling folder ../frontend. See docs/deployment.md.
+#
+# Host ports: frontend 3000, API 8088, Reverb (live updates) 8089, PostgreSQL 5433.
+
+x-backend-env: &backend-env
+  APP_NAME: ERP
+  APP_ENV: staging
+  APP_DEBUG: "false"
+  APP_URL: http://app.localhost:8088
+  APP_KEY: ${APP_KEY:?Put APP_KEY in the .env next to docker-compose.yml}
+  CENTRAL_DOMAIN: app.localhost,localhost,127.0.0.1
+  FRONTEND_SCHEME: http
+  FRONTEND_PORT: "3000"
+  FRONTEND_CENTRAL_BASE_URL: http://app.localhost:3000
+  SANCTUM_STATEFUL_DOMAINS: localhost,localhost:3000,127.0.0.1,app.localhost,app.localhost:3000
+  DB_CONNECTION: pgsql
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  DB_DATABASE: erp_central
+  DB_USERNAME: erp
+  DB_PASSWORD: ${DOCKER_DB_PASSWORD:-secret}
+  DB_SCHEMA: public
+  CACHE_STORE: redis
+  QUEUE_CONNECTION: redis
+  SESSION_DRIVER: redis
+  REDIS_CLIENT: phpredis
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  LOG_CHANNEL: stderr
+  LOG_LEVEL: info
+  # The API sends events to the Reverb container over the Compose network.
+  BROADCAST_CONNECTION: reverb
+  REVERB_APP_ID: ${REVERB_APP_ID:-erp}
+  REVERB_APP_KEY: ${REVERB_APP_KEY:-erp-key}
+  REVERB_APP_SECRET: ${REVERB_APP_SECRET:-erp-secret}
+  REVERB_HOST: reverb
+  REVERB_PORT: "8080"
+  REVERB_SCHEME: http
+  REVERB_SERVER_HOST: 0.0.0.0
+  REVERB_SERVER_PORT: "8080"
+  RUN_MIGRATIONS: "false"
+
+# Keep container logs from filling the disk.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+x-backend: &backend
+  image: erp-backend:local
+  restart: unless-stopped
+  logging: *logging
+  # Same user as php-fpm, so files the workers write stay usable by the API.
+  user: www-data
+  environment:
+    <<: *backend-env
+  volumes:
+    # Tenant files / uploads survive restarts and are shared by all backend containers.
+    - app_storage:/var/www/html/storage/app
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
+# Workers start only after the API has finished its migrations.
+x-after-app: &after-app
+  postgres:
+    condition: service_healthy
+  redis:
+    condition: service_healthy
+  app:
+    condition: service_healthy
 
 services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_DB: erp_central
       POSTGRES_USER: erp
-      POSTGRES_PASSWORD: secret
+      POSTGRES_PASSWORD: ${DOCKER_DB_PASSWORD:-secret}
     ports:
-      # Host 5433 → container 5432 (avoids clash with local Postgres on :5432)
-      - "5433:5432"
+      # Only this machine can reach it (host 5433 → 5432, avoids a local Postgres on :5432).
+      - "127.0.0.1:5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -29,8 +103,10 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    # Not published to the host — avoids clash with a local Redis on :6379.
-    # App/queue reach it as hostname "redis" on the Compose network.
+    logging: *logging
+    # Not published to the host (avoids clash with a local Redis on :6379).
+    volumes:
+      - redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -38,153 +114,94 @@ services:
       retries: 20
 
   app:
+    <<: *backend
     build:
       context: .
       dockerfile: Dockerfile
-    restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    ports:
-      # Host 8080 → container 8000 (avoids clash with local `php artisan serve` on :8000)
-      - "8080:8000"
+    # nginx + php-fpm are started by supervisord as root (php-fpm workers run as www-data).
+    user: root
     environment:
-      APP_NAME: ERP
-      APP_ENV: local
-      APP_DEBUG: "false"
-      APP_URL: http://localhost:8080
-      APP_KEY: ${APP_KEY:-}
+      <<: *backend-env
       RUN_MIGRATIONS: "true"
-      CENTRAL_DOMAIN: app.localhost,localhost,127.0.0.1
-      DB_CONNECTION: pgsql
-      DB_HOST: postgres
-      DB_PORT: 5432
-      DB_DATABASE: erp_central
-      DB_USERNAME: erp
-      DB_PASSWORD: secret
-      DB_SCHEMA: public
-      CACHE_STORE: redis
-      QUEUE_CONNECTION: redis
-      SESSION_DRIVER: redis
-      REDIS_CLIENT: predis
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
-      LOG_CHANNEL: stderr
-      SANCTUM_STATEFUL_DOMAINS: localhost,localhost:3000,127.0.0.1,app.localhost,app.localhost:3000,tenant.localhost,tenant.localhost:3000
-    volumes:
-      # Persist tenant files / uploads across restarts
-      - app_storage:/var/www/html/storage/app
+    ports:
+      - "8088:8000"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
 
   queue:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    restart: unless-stopped
-    # Same image as app; override supervisord with the worker process.
-    command: ["php", "artisan", "queue:work", "--sleep=1", "--tries=3", "--timeout=90"]
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      app:
-        condition: service_started
-    environment:
-      APP_NAME: ERP
-      APP_ENV: local
-      APP_DEBUG: "false"
-      APP_URL: http://localhost:8080
-      APP_KEY: ${APP_KEY:-}
-      RUN_MIGRATIONS: "false"
-      CENTRAL_DOMAIN: app.localhost,localhost,127.0.0.1
-      DB_CONNECTION: pgsql
-      DB_HOST: postgres
-      DB_PORT: 5432
-      DB_DATABASE: erp_central
-      DB_USERNAME: erp
-      DB_PASSWORD: secret
-      DB_SCHEMA: public
-      CACHE_STORE: redis
-      QUEUE_CONNECTION: redis
-      SESSION_DRIVER: redis
-      REDIS_CLIENT: predis
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
-      LOG_CHANNEL: stderr
-    volumes:
-      - app_storage:/var/www/html/storage/app
+    <<: *backend
+    # --max-time restarts the worker hourly so it never runs on stale code or leaked memory.
+    command: ["php", "artisan", "queue:work", "--sleep=1", "--tries=3", "--timeout=90", "--max-time=3600"]
+    # Let a running job finish (up to its 90s timeout) before the container is stopped.
+    stop_grace_period: 100s
+    depends_on: *after-app
 
   scheduler:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    restart: unless-stopped
-    # Runs schedule:work so daily commands (audits:prune, accounting:run-periodic, digests) fire.
+    <<: *backend
     command: ["php", "artisan", "schedule:work"]
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      app:
-        condition: service_started
-    environment:
-      APP_NAME: ERP
-      APP_ENV: local
-      APP_DEBUG: "false"
-      APP_URL: http://localhost:8080
-      APP_KEY: ${APP_KEY:-}
-      RUN_MIGRATIONS: "false"
-      CENTRAL_DOMAIN: app.localhost,localhost,127.0.0.1
-      DB_CONNECTION: pgsql
-      DB_HOST: postgres
-      DB_PORT: 5432
-      DB_DATABASE: erp_central
-      DB_USERNAME: erp
-      DB_PASSWORD: secret
-      DB_SCHEMA: public
-      CACHE_STORE: redis
-      QUEUE_CONNECTION: redis
-      SESSION_DRIVER: redis
-      REDIS_CLIENT: predis
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
-      LOG_CHANNEL: stderr
-    volumes:
-      - app_storage:/var/www/html/storage/app
+    depends_on: *after-app
+
+  reverb:
+    <<: *backend
+    command: ["php", "artisan", "reverb:start", "--host=0.0.0.0", "--port=8080"]
+    depends_on: *after-app
+    ports:
+      # The browser connects to ws://localhost:8089
+      - "8089:8080"
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@fsockopen('127.0.0.1', 8080) ? 0 : 1);"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
 
   frontend:
-    profiles: ["with-frontend"]
     build:
-      context: ../system_frontend
+      context: ../frontend
       dockerfile: Dockerfile
       args:
-        # Browser on your laptop talks to the published API port (8080), not container-internal 8000
-        NEXT_PUBLIC_API_URL: http://localhost:8080
-        NEXT_PUBLIC_CENTRAL_API_URL: http://app.localhost:8080/api
+        # The browser talks to the published host ports, not the container ones.
+        NEXT_PUBLIC_API_URL: http://localhost:8088
+        NEXT_PUBLIC_CENTRAL_API_URL: http://app.localhost:8088/api
         NEXT_PUBLIC_CENTRAL_DOMAIN: app.localhost
         NEXT_PUBLIC_TENANT_ROOT_DOMAIN: localhost
-        NEXT_PUBLIC_CENTRAL_API_PORT: "8080"
-        NEXT_PUBLIC_TENANT_API_PORT: "8080"
+        NEXT_PUBLIC_CENTRAL_API_PORT: "8088"
+        NEXT_PUBLIC_TENANT_API_PORT: "8088"
+        NEXT_PUBLIC_REVERB_APP_KEY: ${REVERB_APP_KEY:-erp-key}
+        NEXT_PUBLIC_REVERB_HOST: localhost
+        NEXT_PUBLIC_REVERB_PORT: "8089"
+        NEXT_PUBLIC_REVERB_SCHEME: http
+    image: erp-frontend:local
     restart: unless-stopped
+    logging: *logging
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/',{redirect:'manual'}).then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
     depends_on:
-      - app
+      app:
+        condition: service_healthy
     ports:
       - "3000:3000"
 
-  # Local mail catcher for testing "Send by email": nothing leaves your machine.
-  # In Settings → Email use host `mailpit` (from containers) or 127.0.0.1, port 1025, encryption none.
-  # Inbox: http://localhost:8025
+  # Local mail catcher for "Send by email": nothing leaves your machine. Inbox: http://localhost:8025
+  # Only for APP_ENV=local, since other environments refuse private mail hosts.
   mailpit:
     profiles: ["with-mail"]
     image: axllent/mailpit:v1.21
     restart: unless-stopped
+    logging: *logging
     ports:
       - "1025:1025"
       - "8025:8025"
 
 volumes:
   postgres_data:
+  redis_data:
   app_storage:
