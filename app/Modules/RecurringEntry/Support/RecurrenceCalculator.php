@@ -151,17 +151,17 @@ final class RecurrenceCalculator
         }
         $interval = (int) $rule['interval'];
         if ($interval < 1 || $interval > 12) {
-            self::fail('The interval must be between 1 and 12.');
+            self::fail('The interval must be between 1 and 12.', 'RECURRING_INTERVAL_INVALID');
         }
         if ($rule['end_date'] !== null && $rule['end_date'] < $rule['start_date']) {
-            self::fail('The end date cannot be before the start date.');
+            self::fail('The end date cannot be before the start date.', 'RECURRING_END_BEFORE_START');
         }
 
         $dayOfMonth = $rule['day_of_month'];
         $dayOfWeek = $rule['day_of_week'];
         if ($frequency === RecurrenceFrequency::Weekly) {
             if ($dayOfWeek === null || (int) $dayOfWeek < 1 || (int) $dayOfWeek > 7) {
-                self::fail('A weekly recurrence needs a day of the week.');
+                self::fail('A weekly recurrence needs a day of the week.', 'RECURRING_WEEKDAY_REQUIRED');
             }
             if ($dayOfMonth !== null) {
                 self::fail('A weekly recurrence cannot set a day of the month.');
@@ -180,7 +180,7 @@ final class RecurrenceCalculator
             return;
         }
         if ($dayOfMonth !== null && (int) $dayOfMonth !== -1 && ((int) $dayOfMonth < 1 || (int) $dayOfMonth > 31)) {
-            self::fail('The day of the month must be from 1 to 31, or the last day.');
+            self::fail('The day of the month must be from 1 to 31, or the last day.', 'RECURRING_MONTH_DAY_INVALID');
         }
     }
 
@@ -237,8 +237,8 @@ final class RecurrenceCalculator
         ];
     }
 
-    private static function fail(string $message): never
+    private static function fail(string $message, string $code = 'RECURRING_TEMPLATE_INVALID_SCHEDULE'): never
     {
-        abort(422, $message, ['X-Error-Code' => 'RECURRING_TEMPLATE_INVALID_SCHEDULE']);
+        abort(422, $message, ['X-Error-Code' => $code]);
     }
 }

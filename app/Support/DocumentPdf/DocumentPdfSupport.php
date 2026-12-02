@@ -81,11 +81,20 @@ final class DocumentPdfSupport
     public static function serialText(object $line): string
     {
         $serials = $line->serial_numbers ?? null;
-        if (! is_array($serials) || $serials === []) {
-            return '';
+        if (is_array($serials) && $serials !== []) {
+            return implode(', ', array_map('strval', $serials));
         }
 
-        return implode(', ', array_map('strval', $serials));
+        // A bundle prints the serials of its components.
+        $parts = [];
+        foreach ((array) ($line->components ?? []) as $component) {
+            $numbers = (array) ($component['serial_numbers'] ?? []);
+            if ($numbers !== []) {
+                $parts[] = ($component['name'] ?? '').': '.implode(', ', array_map('strval', $numbers));
+            }
+        }
+
+        return implode(' · ', $parts);
     }
 
     /**

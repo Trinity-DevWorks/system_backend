@@ -164,7 +164,7 @@ class RecurringTemplateService
         return DB::transaction(function () use ($template, $catchUp): RecurringTemplate {
             $locked = RecurringTemplate::query()->whereKey($template->id)->lockForUpdate()->firstOrFail();
             if ($locked->status !== RecurringTemplateStatus::Paused) {
-                abort(422, 'Only a paused template can be resumed.', ['X-Error-Code' => 'RECURRING_TEMPLATE_NOT_EDITABLE']);
+                abort(422, 'Only a paused template can be resumed.', ['X-Error-Code' => 'RECURRING_TEMPLATE_NOT_PAUSED']);
             }
             $locked->status = RecurringTemplateStatus::Active;
             if (! $catchUp) {
@@ -191,7 +191,7 @@ class RecurringTemplateService
         return DB::transaction(function () use ($template): RecurringTemplate {
             $locked = RecurringTemplate::query()->whereKey($template->id)->lockForUpdate()->firstOrFail();
             if ($locked->status->isTerminal()) {
-                abort(422, 'This template is already finished.', ['X-Error-Code' => 'RECURRING_TEMPLATE_NOT_EDITABLE']);
+                abort(422, 'This template is already finished.', ['X-Error-Code' => 'RECURRING_TEMPLATE_FINISHED']);
             }
             $locked->status = RecurringTemplateStatus::Cancelled;
             $locked->next_run_date = null;
@@ -206,7 +206,7 @@ class RecurringTemplateService
         return DB::transaction(function () use ($template, $userId): RecurringTemplate {
             $locked = $this->lockActive($template);
             if ($locked->next_run_date === null) {
-                abort(422, 'This template has no occurrence to skip.', ['X-Error-Code' => 'RECURRING_TEMPLATE_NOT_ACTIVE']);
+                abort(422, 'This template has no occurrence to skip.', ['X-Error-Code' => 'RECURRING_NOTHING_TO_SKIP']);
             }
             $date = $locked->next_run_date->toDateString();
             $existing = RecurringRun::query()
@@ -215,7 +215,7 @@ class RecurringTemplateService
                 ->lockForUpdate()
                 ->first();
             if ($existing !== null && $existing->status !== RecurringRunStatus::Failed) {
-                abort(422, 'This occurrence was already processed.', ['X-Error-Code' => 'RECURRING_TEMPLATE_NOT_ACTIVE']);
+                abort(422, 'This occurrence was already processed.', ['X-Error-Code' => 'RECURRING_ALREADY_PROCESSED']);
             }
             if ($existing !== null) {
                 $existing->update([
@@ -336,7 +336,7 @@ class RecurringTemplateService
             $currencyId = (int) $cash->currency_id;
             $cashId = (int) $cash->id;
         } elseif ($currencyId <= 0) {
-            abort(422, 'A currency is required.', ['X-Error-Code' => 'RECURRING_TEMPLATE_INVALID_SCHEDULE']);
+            abort(422, 'A currency is required.', ['X-Error-Code' => 'RECURRING_CURRENCY_REQUIRED']);
         } else {
             $cashId = null;
         }
@@ -410,7 +410,7 @@ class RecurringTemplateService
             }
             if ((string) $incoming !== (string) $current) {
                 abort(422, 'The schedule cannot change after the first run. Adjust the end date or the amounts instead.', [
-                    'X-Error-Code' => 'RECURRING_TEMPLATE_NOT_EDITABLE',
+                    'X-Error-Code' => 'RECURRING_SCHEDULE_LOCKED',
                 ]);
             }
         }
@@ -435,12 +435,16 @@ class RecurringTemplateService
                 if (! $account instanceof Account) {
                     abort(422, 'Line '.($index + 1).': choose an active, non-group expense account.', [
                         'X-Error-Code' => 'EXPENSE_VOUCHER_ACCOUNT_INVALID',
+                        'X-Error-Params' => (string) json_encode(['line' => $index + 1]),
                     ]);
                 }
                 $this->expenseVouchers->assertLineAccount($account, $index);
                 $amount = JournalMath::round($row['amount'] ?? 0);
                 if (! JournalMath::isPositive($amount)) {
-                    abort(422, 'Line '.($index + 1).': enter an amount greater than zero.', ['X-Error-Code' => 'TREASURY_AMOUNT_INVALID']);
+                    abort(422, 'Line '.($index + 1).': enter an amount greater than zero.', [
+                        'X-Error-Code' => 'TREASURY_AMOUNT_INVALID',
+                        'X-Error-Params' => (string) json_encode(['line' => $index + 1]),
+                    ]);
                 }
                 $total = JournalMath::add($total, $amount);
             }

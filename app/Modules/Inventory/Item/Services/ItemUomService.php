@@ -10,6 +10,7 @@ use App\Modules\Inventory\Item\Models\ItemUom;
 use App\Modules\Inventory\PriceChange\Enums\PriceField;
 use App\Modules\Inventory\PriceChange\Services\PriceHistoryRecorder;
 use App\Modules\Inventory\UnitOfMeasurement\Models\UnitOfMeasurement;
+use App\Support\CostVisibility;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -74,7 +75,7 @@ class ItemUomService
                 'uom_id' => $uom->id,
                 'conversion_factor' => $conversionFactor,
                 'selling_price' => $this->normalizeOptionalPrice($data['selling_price'] ?? null),
-                'cost_price' => $this->normalizeOptionalPrice($data['cost_price'] ?? null),
+                'cost_price' => CostVisibility::allowed() ? $this->normalizeOptionalPrice($data['cost_price'] ?? null) : null,
                 'is_base' => $isBase,
                 'is_default_sale' => (bool) ($data['is_default_sale'] ?? $isBase),
                 'is_default_purchase' => (bool) ($data['is_default_purchase'] ?? $isBase),
@@ -148,7 +149,8 @@ class ItemUomService
                 'selling_price' => array_key_exists('selling_price', $data)
                     ? $this->normalizeOptionalPrice($data['selling_price'])
                     : $itemUom->selling_price,
-                'cost_price' => array_key_exists('cost_price', $data)
+                // A role that cannot see costs cannot change them either (its form never had the value).
+                'cost_price' => array_key_exists('cost_price', $data) && CostVisibility::allowed()
                     ? $this->normalizeOptionalPrice($data['cost_price'])
                     : $itemUom->cost_price,
                 'is_base' => $isBase,

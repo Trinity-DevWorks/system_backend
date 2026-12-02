@@ -8,8 +8,11 @@ use App\Modules\CompanySetting\Models\CompanySetting;
 use App\Modules\Inventory\Item\Models\Item;
 use App\Modules\Inventory\Item\Models\ItemUom;
 use App\Modules\Inventory\Stock\Enums\InventoryCostingMethod;
+use App\Modules\Inventory\Stock\Enums\StockMovementType;
 use App\Modules\Inventory\Stock\Models\InventoryCostLayer;
 use App\Modules\Inventory\Stock\Models\StockBalance;
+use App\Modules\Inventory\Stock\Models\StockMovement;
+use App\Modules\Inventory\Stock\Models\StockNegativeFill;
 use App\Modules\Inventory\Stock\Support\InventoryCostingMath as Math;
 
 class InventoryCostingService
@@ -51,8 +54,9 @@ class InventoryCostingService
      * Apply valuation for a posted movement. Caller must hold the balance row lock.
      * Returns unit_cost and signed value_delta to persist on the movement, then syncs layers + balance value.
      * An inbound that fills negative stock also returns how much it filled and its cost correction.
+     * `$exactValue`: the explicit value is kept under every method, even zero (a transfer brings what left its source).
      *
-     * @return array{unit_cost: string, value_delta: string, cost_correction: string, negative_fill_quantity: string}
+     * @return array{unit_cost: string, value_delta: string, cost_correction: string, negative_fill_quantity: string, below_zero: string}
      */
     public function apply(
         Item $item,
@@ -61,6 +65,7 @@ class InventoryCostingService
         ?string $documentUnitCost,
         int $movementId,
         ?string $explicitValue = null,
+        bool $exactValue = false,
     ): array {
         $method = $this->methodFor($item);
         $inbound = bccomp($quantityDelta, '0', Math::QTY_SCALE) > 0;
@@ -71,9 +76,11 @@ class InventoryCostingService
             $explicit = $this->normalizeCost($explicitValue);
             $useExplicit = $method !== InventoryCostingMethod::Standard
                 && $explicit !== null
-                && bccomp($explicit, '0', Math::MONEY_SCALE) > 0;
-            if ($useExplicit) {
-                $valueDelta = $explicit;
+                && ($exactValue || bccomp($explicit, '0', Math::MONEY_SCALE) > 0);
+            if ($exactValue && $explicit !== null && ! $useExplicit) {
+                $valueDelta = Math::money($explicit);
+            } elseif ($useExplicit) {
+                $valueDelta = Math::money($explicit);
                 $unitCost = Math::unitCostFromValue($qty, $valueDelta);
             } else {
                 $valueDelta = Math::value($qty, $unitCost);
@@ -85,9 +92,11 @@ class InventoryCostingService
                 'value_delta' => $valueDelta,
                 'cost_correction' => $fill['correction'],
                 'negative_fill_quantity' => $fill['quantity'],
+                'below_zero' => Math::qty(0),
             ];
         }
 
+        $oldQty = Math::qty($balance->quantity);
         $consumed = $this->applyOutbound($method, $item, $balance, $qty, $documentUnitCost);
         $unitCost = $consumed['unit_cost'];
         $valueDelta = bcmul($consumed['value'], '-1', Math::MONEY_SCALE);
@@ -97,6 +106,7 @@ class InventoryCostingService
             'value_delta' => $valueDelta,
             'cost_correction' => Math::money(0),
             'negative_fill_quantity' => Math::qty(0),
+            'below_zero' => bcsub($this->shortQty(bcsub($oldQty, $qty, Math::QTY_SCALE)), $this->shortQty($oldQty), Math::QTY_SCALE),
         ];
     }
 
@@ -119,6 +129,7 @@ class InventoryCostingService
         if (bccomp($qty, '0', Math::QTY_SCALE) <= 0) {
             abort(422, 'Cannot revalue zero or negative on-hand quantity.', [
                 'X-Error-Code' => 'STOCK_REVALUATION_NO_QTY',
+                'X-Error-Params' => (string) json_encode(['item' => $item->name]),
             ]);
         }
 
@@ -165,8 +176,8 @@ class InventoryCostingService
     }
 
     /**
-     * Reverse a revaluation movement on a locked balance. Does not restore the
-     * pre-revaluation FIFO/Actual layer split — recreates one layer at old cost.
+     * Reverse a revaluation movement on a locked balance. The revalued units still in stock get their old cost
+     * back. Returns the part that could not be taken out (already sold): a cost correction, as in unwind().
      */
     public function unwindRevalue(
         Item $item,
@@ -175,108 +186,283 @@ class InventoryCostingService
         string $oldUnitCost,
         int $originalMovementId,
         int $reverseMovementId,
-    ): void {
+    ): string {
         $qty = Math::qty($balance->quantity);
         $oldValue = Math::money($balance->inventory_value);
-        $newValue = bcsub($oldValue, Math::money($originalValueDelta), Math::MONEY_SCALE);
+        $expected = bcsub($oldValue, Math::money($originalValueDelta), Math::MONEY_SCALE);
         $restoredUnitCost = $this->normalizeCost($oldUnitCost) ?? Math::unitCost(0);
 
-        if (bccomp($qty, '0', Math::QTY_SCALE) <= 0) {
-            $newValue = Math::money(0);
-            $restoredUnitCost = Math::unitCost(0);
-        } elseif (bccomp($newValue, '0', Math::MONEY_SCALE) < 0) {
-            $newValue = Math::money(0);
-        }
-
-        $method = $this->methodFor($item);
-        if ($method->usesLayers()) {
-            InventoryCostLayer::query()
+        if ($this->methodFor($item)->usesLayers()) {
+            // Only the revalued units still in stock get their old cost back; later receipts keep theirs.
+            $layer = InventoryCostLayer::query()
                 ->where('source_movement_id', $originalMovementId)
-                ->delete();
-
-            if (bccomp($qty, '0', Math::QTY_SCALE) > 0) {
-                InventoryCostLayer::query()->create([
-                    'item_id' => $item->id,
-                    'warehouse_id' => $balance->warehouse_id,
-                    'lot_id' => $balance->lot_id,
-                    'source_movement_id' => $reverseMovementId,
-                    'quantity_remaining' => $qty,
-                    'unit_cost' => $restoredUnitCost,
-                ]);
+                ->lockForUpdate()
+                ->first();
+            $newValue = $oldValue;
+            if ($layer !== null) {
+                $left = Math::qty($layer->quantity_remaining);
+                $newValue = bcsub($newValue, Math::value($left, Math::unitCost($layer->unit_cost)), Math::MONEY_SCALE);
+                $newValue = bcadd($newValue, Math::value($left, $restoredUnitCost), Math::MONEY_SCALE);
+                $layer->update(['unit_cost' => $restoredUnitCost, 'source_movement_id' => $reverseMovementId]);
             }
+        } elseif (bccomp($qty, '0', Math::QTY_SCALE) > 0 && bccomp($expected, '0', Math::MONEY_SCALE) >= 0) {
+            $newValue = $expected;
+        } else {
+            // The revalued stock is gone: what is in stock now keeps its value.
+            $newValue = $oldValue;
         }
 
-        $balance->forceFill([
-            'unit_cost' => $restoredUnitCost,
-            'inventory_value' => $newValue,
-        ])->save();
+        $this->writeBalanceValue($balance, $qty, $newValue, Math::unitCost($balance->unit_cost));
+
+        return bcsub($expected, Math::money($balance->inventory_value), Math::MONEY_SCALE);
     }
 
     /**
-     * Undo one posted movement's quantity and value on a locked balance row.
-     * Inbound layers that were already issued cannot be unwound.
+     * Undo one posted movement's quantity and value on a locked balance row (inbound layers that were already
+     * issued cannot be unwound). Stores on the reversal its cost correction: what the original's corrections
+     * gave back, plus the value that could not come out of stock because it was already sold at another cost.
      */
-    public function unwind(
-        Item $item,
-        StockBalance $balance,
-        string $originalQuantityDelta,
-        string $originalValueDelta,
-        ?string $originalUnitCost,
-        int $originalMovementId,
-        int $reverseMovementId,
-        string $originalCostCorrection = '0',
-        string $originalNegativeFill = '0',
-    ): void {
+    public function unwind(Item $item, StockBalance $balance, StockMovement $original, StockMovement $reverse): void
+    {
+        if (bccomp((string) $original->quantity_delta, '0', Math::QTY_SCALE) > 0) {
+            $this->unwindInbound($item, $balance, $original, $reverse);
+        } else {
+            $this->unwindOutbound($item, $balance, $original, $reverse);
+        }
+    }
+
+    private function unwindInbound(Item $item, StockBalance $balance, StockMovement $original, StockMovement $reverse): void
+    {
         $method = $this->methodFor($item);
-        $reverseQty = bcmul($originalQuantityDelta, '-1', Math::QTY_SCALE);
         $oldQty = Math::qty($balance->quantity);
-        $newQty = bcadd($oldQty, $reverseQty, Math::QTY_SCALE);
-
-        if (bccomp($originalQuantityDelta, '0', Math::QTY_SCALE) > 0 && $method->usesLayers()) {
-            // The part that filled negative stock never became a layer.
-            $layerQty = bcsub(Math::qty($originalQuantityDelta), Math::qty($originalNegativeFill), Math::QTY_SCALE);
-            if (bccomp($layerQty, '0', Math::QTY_SCALE) > 0) {
-                $this->releaseInboundLayer($originalMovementId, $layerQty);
-            }
-        }
-
         $oldValue = Math::money($balance->inventory_value);
+        $newQty = bcsub($oldQty, Math::qty($original->quantity_delta), Math::QTY_SCALE);
+
+        // Issues reversed in the meantime already took their fill and its correction back.
+        $fills = StockNegativeFill::query()->where('inbound_movement_id', $original->id)->orderBy('id')->lockForUpdate()->get();
+        $filled = Math::qty($original->negative_fill_quantity);
+        $correction = Math::money($original->cost_correction);
+        foreach ($fills->where('is_released', true) as $fill) {
+            $filled = bcsub($filled, (string) $fill->quantity, Math::QTY_SCALE);
+            $correction = bcsub($correction, (string) $fill->correction, Math::MONEY_SCALE);
+        }
+
+        if ($method->usesLayers()) {
+            // The part that filled negative stock never became a layer.
+            $layerQty = bcsub(Math::qty($original->quantity_delta), $filled, Math::QTY_SCALE);
+            if (bccomp($layerQty, '0', Math::QTY_SCALE) > 0) {
+                $this->releaseInboundLayer((int) $original->id, $layerQty, $balance, Math::unitCost($original->unit_cost));
+            }
+        }
+
         // An inbound that filled negative stock added its value less the cost correction it posted.
-        $added = bcsub(Math::money($originalValueDelta), Math::money($originalCostCorrection), Math::MONEY_SCALE);
-        $newValue = bcsub($oldValue, $added, Math::MONEY_SCALE);
+        $expected = bcsub($oldValue, bcsub(Math::money($original->value_delta), $correction, Math::MONEY_SCALE), Math::MONEY_SCALE);
 
-        if (bccomp($newQty, '0', Math::QTY_SCALE) < 0) {
-            // Back below zero: the value stays negative (what the missing quantity was issued at).
-            if (bccomp($newValue, '0', Math::MONEY_SCALE) > 0) {
-                $newValue = Math::money(0);
+        // The issues it covered: below zero again they are open again, otherwise the stock still here covers them.
+        $open = bcsub($this->shortQty($newQty), $this->shortQty($oldQty), Math::QTY_SCALE);
+        $cover = [];
+        $coverQty = Math::qty(0);
+        $issued = Math::money(0);
+        foreach ($fills->where('is_released', false) as $fill) {
+            $qty = (string) $fill->quantity;
+            $back = $this->smaller($qty, $open);
+            if (bccomp($back, '0', Math::QTY_SCALE) > 0) {
+                $outbound = StockMovement::query()->findOrFail($fill->outbound_movement_id);
+                $outbound->update(['below_zero_open' => bcadd((string) $outbound->below_zero_open, $back, Math::QTY_SCALE)]);
+                $open = bcsub($open, $back, Math::QTY_SCALE);
             }
-        } elseif (bccomp($newQty, '0', Math::QTY_SCALE) === 0) {
-            $newValue = Math::money(0);
-        } elseif (bccomp($newValue, '0', Math::MONEY_SCALE) < 0) {
-            $newValue = Math::money(0);
-        } elseif ($method === InventoryCostingMethod::Standard) {
-            $standard = $this->standardUnitCost($item) ?? $this->normalizeCost($originalUnitCost);
-            if ($standard !== null) {
-                $newValue = Math::value($newQty, $standard);
+            $rest = bcsub($qty, $back, Math::QTY_SCALE);
+            if (bccomp($rest, '0', Math::QTY_SCALE) > 0) {
+                $cover[] = [(int) $fill->outbound_movement_id, $rest];
+                $coverQty = bcadd($coverQty, $rest, Math::QTY_SCALE);
+                $atIssue = bcsub(Math::value($qty, (string) $fill->unit_cost), (string) $fill->correction, Math::MONEY_SCALE);
+                $issued = bcadd($issued, Math::runningSlice($atIssue, $qty, $back, $rest), Math::MONEY_SCALE);
             }
+            $fill->delete();
         }
-
-        if (bccomp($originalQuantityDelta, '0', Math::QTY_SCALE) < 0 && $method->usesLayers()) {
-            $restoreQty = Math::absQty($originalQuantityDelta);
-            $unitCost = $this->normalizeCost($originalUnitCost) ?? Math::unitCost(0);
-            if (bccomp($restoreQty, '0', Math::QTY_SCALE) > 0) {
-                InventoryCostLayer::query()->create([
-                    'item_id' => $item->id,
-                    'warehouse_id' => $balance->warehouse_id,
-                    'lot_id' => $balance->lot_id,
-                    'source_movement_id' => $reverseMovementId,
-                    'quantity_remaining' => $restoreQty,
-                    'unit_cost' => $unitCost,
+        $newCorrection = Math::money(0);
+        if ($cover !== [] && $method !== InventoryCostingMethod::Standard) {
+            $goods = bcadd($newQty, $coverQty, Math::QTY_SCALE);
+            $cost = $method->usesLayers()
+                ? $this->consumeLayers($item, $balance, $coverQty, null, Math::qty(0))['value']
+                : Math::runningSlice(bcadd($expected, $issued, Math::MONEY_SCALE), $goods, Math::qty(0), $coverQty);
+            $newCorrection = bcsub($cost, $issued, Math::MONEY_SCALE);
+            $done = Math::qty(0);
+            foreach ($cover as [$outboundId, $qty]) {
+                StockNegativeFill::query()->create([
+                    'outbound_movement_id' => $outboundId,
+                    'inbound_movement_id' => $reverse->id,
+                    'quantity' => $qty,
+                    'unit_cost' => Math::unitCostFromValue($coverQty, $cost),
+                    'correction' => Math::runningSlice($newCorrection, $coverQty, $done, $qty),
                 ]);
+                $done = bcadd($done, $qty, Math::QTY_SCALE);
             }
         }
 
-        $this->writeBalanceValue($balance, $newQty, $newValue, $this->normalizeCost($originalUnitCost));
+        $newValue = $this->unwoundValue($item, $balance, $newQty, bcsub($expected, $newCorrection, Math::MONEY_SCALE), $original);
+        $this->writeBalanceValue($balance, $newQty, $newValue, $this->normalizeCost((string) $original->unit_cost));
+
+        $left = bcsub($expected, Math::money($balance->inventory_value), Math::MONEY_SCALE);
+        $reverse->update([
+            'negative_fill_quantity' => bcmul($filled, '-1', Math::QTY_SCALE),
+            'cost_correction' => bcsub($left, $correction, Math::MONEY_SCALE),
+            'below_zero_open' => $open,
+        ]);
+    }
+
+    private function unwindOutbound(Item $item, StockBalance $balance, StockMovement $original, StockMovement $reverse): void
+    {
+        $method = $this->methodFor($item);
+        $qty = Math::absQty((string) $original->quantity_delta);
+        $oldQty = Math::qty($balance->quantity);
+        $oldValue = Math::money($balance->inventory_value);
+        $newQty = bcadd($oldQty, $qty, Math::QTY_SCALE);
+
+        // Units an inbound has covered come back at that inbound's cost: the correction it made is given back.
+        $fills = StockNegativeFill::query()->where('outbound_movement_id', $original->id)->where('is_released', false)->orderBy('id')->lockForUpdate()->get();
+        $given = Math::money(0);
+        foreach ($fills as $fill) {
+            $given = bcadd($given, (string) $fill->correction, Math::MONEY_SCALE);
+            $fill->update(['is_released' => true]);
+        }
+        $value = bcsub($given, Math::money($original->value_delta), Math::MONEY_SCALE);
+
+        // The part still below zero only closes its own gap: no goods come back for it.
+        $short = $this->shortQty($oldQty);
+        $own = $this->smaller(Math::qty($original->below_zero_open), $short);
+        $shortValue = bccomp($oldValue, '0', Math::MONEY_SCALE) < 0 ? bcmul($oldValue, '-1', Math::MONEY_SCALE) : Math::money(0);
+        $ownValue = Math::runningSlice($shortValue, $short, Math::qty(0), $own);
+        $goods = bcsub($qty, $own, Math::QTY_SCALE);
+        $goodsValue = bcsub($value, $ownValue, Math::MONEY_SCALE);
+
+        // Goods that come back while other issues are below zero cover those.
+        $fillQty = $this->smaller(bcsub($short, $own, Math::QTY_SCALE), $goods);
+        $fillCorrection = Math::money(0);
+        if (bccomp($fillQty, '0', Math::QTY_SCALE) > 0) {
+            $fillCorrection = bcsub(
+                Math::runningSlice($goodsValue, $goods, Math::qty(0), $fillQty),
+                Math::runningSlice($shortValue, $short, $own, $fillQty),
+                Math::MONEY_SCALE,
+            );
+        }
+
+        $expected = bcadd($oldValue, $value, Math::MONEY_SCALE);
+        $newValue = bcsub($expected, $fillCorrection, Math::MONEY_SCALE);
+        $newValue = $this->unwoundValue($item, $balance, $newQty, $newValue, $original);
+
+        if ($method->usesLayers() && bccomp($newQty, '0', Math::QTY_SCALE) > 0) {
+            $rest = bcsub($goods, $fillQty, Math::QTY_SCALE);
+            $restValue = bcsub($goodsValue, Math::runningSlice($goodsValue, $goods, Math::qty(0), $fillQty), Math::MONEY_SCALE);
+            if (bccomp($fillQty, '0', Math::QTY_SCALE) === 0 && bccomp($goods, '0', Math::QTY_SCALE) > 0) {
+                foreach ($fills as $fill) {
+                    $take = $this->smaller((string) $fill->quantity, $rest);
+                    $this->addLayer($balance, (int) $reverse->id, $take, (string) $fill->unit_cost);
+                    $rest = bcsub($rest, $take, Math::QTY_SCALE);
+                    $restValue = bcsub($restValue, Math::value($take, (string) $fill->unit_cost), Math::MONEY_SCALE);
+                }
+            }
+            $cost = $fills->isEmpty() && bccomp($own, '0', Math::QTY_SCALE) === 0 && bccomp($fillQty, '0', Math::QTY_SCALE) === 0
+                ? Math::unitCost($original->unit_cost)
+                : Math::unitCostFromValue($rest, bccomp($restValue, '0', Math::MONEY_SCALE) < 0 ? '0' : $restValue);
+            $this->addLayer($balance, (int) $reverse->id, $rest, $cost);
+        }
+
+        $this->writeBalanceValue($balance, $newQty, $newValue, $this->normalizeCost((string) $original->unit_cost));
+        $fillCorrection = bcsub($expected, Math::money($balance->inventory_value), Math::MONEY_SCALE);
+
+        $original->update(['below_zero_open' => Math::qty(0)]);
+        if (bccomp($fillQty, '0', Math::QTY_SCALE) > 0) {
+            $this->coverIssues($balance, (int) $reverse->id, $fillQty, $fillCorrection, Math::unitCostFromValue($goods, $goodsValue));
+        }
+        $reverse->update([
+            'negative_fill_quantity' => $fillQty,
+            'cost_correction' => bcsub($fillCorrection, $given, Math::MONEY_SCALE),
+        ]);
+    }
+
+    /** Value of what a reversal leaves in stock, when the books would put it at `$expected`. */
+    private function unwoundValue(Item $item, StockBalance $balance, string $newQty, string $expected, StockMovement $original): string
+    {
+        if (bccomp($newQty, '0', Math::QTY_SCALE) < 0) {
+            // Below zero: the value stays negative (what the missing quantity was issued at).
+            return bccomp($expected, '0', Math::MONEY_SCALE) > 0
+                ? bcmul(Math::value(Math::absQty($newQty), Math::unitCost($balance->unit_cost)), '-1', Math::MONEY_SCALE)
+                : $expected;
+        }
+        if (bccomp($newQty, '0', Math::QTY_SCALE) === 0) {
+            return Math::money(0);
+        }
+        if ($this->methodFor($item) === InventoryCostingMethod::Standard) {
+            $standard = $this->standardUnitCost($item) ?? $this->normalizeCost((string) $original->unit_cost);
+
+            return $standard !== null ? Math::value($newQty, $standard) : $expected;
+        }
+
+        // Negative: part of it was already sold at the average, so what is left keeps the average it has now.
+        return bccomp($expected, '0', Math::MONEY_SCALE) < 0
+            ? Math::value($newQty, Math::unitCost($balance->unit_cost))
+            : $expected;
+    }
+
+    /** Note which issues below zero an inbound covered (oldest first) and each one's share of the correction. */
+    private function coverIssues(StockBalance $balance, int $inboundMovementId, string $qty, string $correction, string $unitCost): void
+    {
+        $open = StockMovement::query()
+            ->where('item_id', $balance->item_id)
+            ->where('warehouse_id', $balance->warehouse_id)
+            ->when(
+                $balance->lot_id === null,
+                fn ($query) => $query->whereNull('lot_id'),
+                fn ($query) => $query->where('lot_id', $balance->lot_id),
+            )
+            ->where('below_zero_open', '>', 0)
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get();
+
+        $done = Math::qty(0);
+        foreach ($open as $outbound) {
+            $take = $this->smaller((string) $outbound->below_zero_open, bcsub($qty, $done, Math::QTY_SCALE));
+            if (bccomp($take, '0', Math::QTY_SCALE) <= 0) {
+                break;
+            }
+            StockNegativeFill::query()->create([
+                'outbound_movement_id' => $outbound->id,
+                'inbound_movement_id' => $inboundMovementId,
+                'quantity' => $take,
+                'unit_cost' => $unitCost,
+                'correction' => Math::runningSlice($correction, $qty, $done, $take),
+            ]);
+            $outbound->update(['below_zero_open' => bcsub((string) $outbound->below_zero_open, $take, Math::QTY_SCALE)]);
+            $done = bcadd($done, $take, Math::QTY_SCALE);
+        }
+    }
+
+    private function addLayer(StockBalance $balance, int $movementId, string $qty, string $unitCost): void
+    {
+        if (bccomp($qty, '0', Math::QTY_SCALE) <= 0) {
+            return;
+        }
+        InventoryCostLayer::query()->create([
+            'item_id' => $balance->item_id,
+            'warehouse_id' => $balance->warehouse_id,
+            'lot_id' => $balance->lot_id,
+            'source_movement_id' => $movementId,
+            'quantity_remaining' => $qty,
+            'unit_cost' => $unitCost,
+        ]);
+    }
+
+    /** How far below zero a quantity is. */
+    private function shortQty(string $qty): string
+    {
+        return bccomp($qty, '0', Math::QTY_SCALE) < 0 ? Math::absQty($qty) : Math::qty(0);
+    }
+
+    private function smaller(string $a, string $b): string
+    {
+        return bccomp($a, $b, Math::QTY_SCALE) < 0 ? $a : $b;
     }
 
     /**
@@ -312,14 +498,14 @@ class InventoryCostingService
     /**
      * Add (or, when negative, remove) value from stock already on hand without moving quantity.
      * Layered methods put it on the receipt's own layer when it still exists, else spread it over the
-     * balance's layers by quantity. Caller must hold the balance row lock.
+     * balance's layers by quantity. Caller must hold the balance row lock. Returns what was really added.
      */
-    public function addLandedValue(Item $item, StockBalance $balance, string $amount, ?int $sourceMovementId): void
+    public function addLandedValue(Item $item, StockBalance $balance, string $amount, ?int $sourceMovementId): string
     {
         $amount = Math::money($amount);
         $qty = Math::qty($balance->quantity);
         if (bccomp($amount, '0', Math::MONEY_SCALE) === 0 || bccomp($qty, '0', Math::QTY_SCALE) <= 0) {
-            return;
+            return Math::money(0);
         }
 
         if ($this->methodFor($item)->usesLayers()) {
@@ -352,28 +538,62 @@ class InventoryCostingService
         if (bccomp($newValue, '0', Math::MONEY_SCALE) < 0) {
             $newValue = Math::money(0);
         }
+        $added = bcsub($newValue, Math::money($balance->inventory_value), Math::MONEY_SCALE);
         $this->writeBalanceValue($balance, $qty, $newValue);
+
+        return $added;
     }
 
-    private function releaseInboundLayer(int $sourceMovementId, string $qty): void
+    private function releaseInboundLayer(int $sourceMovementId, string $qty, StockBalance $balance, string $unitCost): void
     {
         $layer = InventoryCostLayer::query()
             ->where('source_movement_id', $sourceMovementId)
             ->lockForUpdate()
             ->first();
 
-        if ($layer === null) {
-            return;
+        $remaining = Math::qty($layer->quantity_remaining ?? 0);
+        $short = bcsub($qty, $remaining, Math::QTY_SCALE);
+        if (bccomp($short, '0', Math::QTY_SCALE) > 0) {
+            // Units that were sold and came back (reversed sale, return) sit in their own layers: same cost, same goods.
+            // A revaluation since then merged every layer into one: that one gives them.
+            $merged = $layer === null && StockMovement::query()
+                ->where('item_id', $balance->item_id)
+                ->where('warehouse_id', $balance->warehouse_id)
+                ->where('type', StockMovementType::Revaluation)
+                ->where('id', '>', $sourceMovementId)
+                ->exists();
+            $same = InventoryCostLayer::query()
+                ->where('item_id', $balance->item_id)
+                ->where('warehouse_id', $balance->warehouse_id)
+                ->when(
+                    $balance->lot_id === null,
+                    fn ($query) => $query->whereNull('lot_id'),
+                    fn ($query) => $query->where('lot_id', $balance->lot_id),
+                )
+                ->when($layer !== null, fn ($query) => $query->where('id', '>', $layer?->id))
+                ->when(! $merged, fn ($query) => $query->where('unit_cost', $layer->unit_cost ?? $unitCost))
+                ->where('quantity_remaining', '>', 0)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
+            foreach ($same as $other) {
+                if (bccomp($short, '0', Math::QTY_SCALE) <= 0) {
+                    break;
+                }
+                $has = Math::qty($other->quantity_remaining);
+                $take = bccomp($has, $short, Math::QTY_SCALE) < 0 ? $has : $short;
+                $other->update(['quantity_remaining' => bcsub($has, $take, Math::QTY_SCALE)]);
+                $short = bcsub($short, $take, Math::QTY_SCALE);
+                $remaining = bcadd($remaining, $take, Math::QTY_SCALE);
+            }
         }
-
-        $remaining = Math::qty($layer->quantity_remaining);
         if (bccomp($remaining, $qty, Math::QTY_SCALE) < 0) {
             abort(422, 'Stock from this document has already been issued and cannot be reversed.', [
                 'X-Error-Code' => 'DOCUMENT_REVERSE_STOCK_CONSUMED',
             ]);
         }
 
-        $layer->update([
+        $layer?->update([
             'quantity_remaining' => bcsub($remaining, $qty, Math::QTY_SCALE),
         ]);
     }
@@ -441,7 +661,11 @@ class InventoryCostingService
             );
             $consumedValue = $consumed['value'];
             $newValue = bcsub($oldValue, $consumedValue, Math::MONEY_SCALE);
-            if (bccomp($newQty, '0', Math::QTY_SCALE) >= 0 && bccomp($newValue, '0', Math::MONEY_SCALE) < 0) {
+            // Layer rounding: the last units take what is left, so no fraction stays behind.
+            $isLast = bccomp($newQty, '0', Math::QTY_SCALE) === 0 && bccomp($oldValue, '0', Math::MONEY_SCALE) > 0;
+            $overdrawn = bccomp($newQty, '0', Math::QTY_SCALE) >= 0 && bccomp($newValue, '0', Math::MONEY_SCALE) < 0;
+            if ($isLast || $overdrawn) {
+                $consumedValue = $oldValue;
                 $newValue = Math::money(0);
             }
             $this->writeBalanceValue(
@@ -468,19 +692,13 @@ class InventoryCostingService
         };
 
         $consumedValue = Math::value($qty, $unitCost);
-        if (
-            $method === InventoryCostingMethod::MovingAverage
-            && bccomp($newQty, '0', Math::QTY_SCALE) === 0
-            && bccomp($oldValue, '0', Math::MONEY_SCALE) > 0
-        ) {
+        $newValue = bcsub($oldValue, $consumedValue, Math::MONEY_SCALE);
+        // The last units take what is left, and stock on hand is never worth less than zero.
+        $isLast = bccomp($newQty, '0', Math::QTY_SCALE) === 0 && bccomp($oldValue, '0', Math::MONEY_SCALE) > 0;
+        $overdrawn = bccomp($newQty, '0', Math::QTY_SCALE) > 0 && bccomp($newValue, '0', Math::MONEY_SCALE) < 0;
+        if ($isLast || $overdrawn) {
             $consumedValue = $oldValue;
             $unitCost = Math::unitCostFromValue($qty, $consumedValue);
-        }
-        $newValue = bcsub($oldValue, $consumedValue, Math::MONEY_SCALE);
-        if (bccomp($newQty, '0', Math::QTY_SCALE) === 0) {
-            $newValue = Math::money(0);
-        }
-        if (bccomp($newQty, '0', Math::QTY_SCALE) > 0 && bccomp($newValue, '0', Math::MONEY_SCALE) < 0) {
             $newValue = Math::money(0);
         }
         $this->writeBalanceValue($balance, $newQty, $newValue, $unitCost);
@@ -516,8 +734,17 @@ class InventoryCostingService
             $issued = bccomp($oldValue, '0', Math::MONEY_SCALE) < 0
                 ? bcdiv(bcmul(bcmul($oldValue, '-1', Math::MONEY_SCALE), $fill, 12), $short, 12)
                 : bcmul($fill, Math::unitCost($balance->unit_cost), 12);
-            $correction = Math::money(bcsub(bcmul($fill, $unitCost, 12), $issued, 12));
+            $fillCost = bccomp($fill, $qty, Math::QTY_SCALE) === 0 ? $valueDelta : bcmul($fill, $unitCost, 12);
+            $correction = Math::money(bcsub($fillCost, $issued, 12));
             $newValue = bcsub(bcadd($oldValue, $valueDelta, Math::MONEY_SCALE), $correction, Math::MONEY_SCALE);
+            if (bccomp($newQty, '0', Math::QTY_SCALE) === 0) {
+                // Nothing left: any rounding remainder belongs to the correction.
+                $correction = bcadd($correction, $newValue, Math::MONEY_SCALE);
+                $newValue = Math::money(0);
+            } elseif ($method === InventoryCostingMethod::Standard && bccomp($newQty, '0', Math::QTY_SCALE) > 0) {
+                $newValue = Math::value($newQty, $unitCost);
+                $correction = bcsub(bcadd($oldValue, $valueDelta, Math::MONEY_SCALE), $newValue, Math::MONEY_SCALE);
+            }
 
             if ($method->usesLayers() && bccomp($newQty, '0', Math::QTY_SCALE) > 0) {
                 InventoryCostLayer::query()->create([
@@ -538,10 +765,12 @@ class InventoryCostingService
                 bccomp($newQty, '0', Math::QTY_SCALE) < 0 ? Math::unitCost($balance->unit_cost) : $unitCost,
             );
 
+            $this->coverIssues($balance, $movementId, $fill, $correction, $unitCost);
+
             return ['correction' => $correction, 'quantity' => $fill];
         }
 
-        if (bccomp($oldQty, '0', Math::QTY_SCALE) === 0) {
+        if (bccomp($oldQty, '0', Math::QTY_SCALE) === 0 && $method !== InventoryCostingMethod::Standard) {
             if ($method->usesLayers()) {
                 InventoryCostLayer::query()->create([
                     'item_id' => $item->id,
@@ -583,7 +812,11 @@ class InventoryCostingService
         $newValue = Math::value($newQty, $standard);
         $this->writeBalanceValue($balance, $newQty, $newValue);
 
-        return $noFill;
+        // The standard cost changed since the stock came in: the difference is a cost correction.
+        return [
+            'correction' => bcsub(bcadd($oldValue, $valueDelta, Math::MONEY_SCALE), $newValue, Math::MONEY_SCALE),
+            'quantity' => Math::qty(0),
+        ];
     }
 
     /**

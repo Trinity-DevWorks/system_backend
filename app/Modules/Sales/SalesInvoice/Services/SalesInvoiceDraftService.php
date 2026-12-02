@@ -20,6 +20,7 @@ use App\Modules\Sales\SalesInvoice\Models\SalesInvoice;
 use App\Modules\Sales\SalesInvoice\Models\SalesInvoiceLine;
 use App\Modules\Sales\SalesInvoice\Support\SalesInvoiceLineQuantity;
 use App\Modules\Sales\SalesInvoice\Support\SalesInvoiceRules;
+use App\Modules\Sales\Support\BundleComponents;
 use App\Modules\Sales\Support\CommercialLineBuilder;
 use App\Modules\Sales\Support\DocumentTaxMode;
 use App\Modules\Warehouse\Services\WarehouseService;
@@ -403,6 +404,13 @@ class SalesInvoiceDraftService
                 ? ($item->track_serials ? (DeliveryNoteLine::query()->find($deliveryLineId)?->serial_numbers ?? []) : null)
                 : app(InventorySerialService::class)->forLine($item, $row['serial_numbers'] ?? null, $qty['base_quantity'], $index + 1);
 
+            $components = null;
+            if (SalesInvoiceRules::isBundleItem($item)) {
+                $components = $deliveryLineId !== null
+                    ? DeliveryNoteLine::query()->find($deliveryLineId)?->components
+                    : BundleComponents::forLine($item, $row['components'] ?? null, (string) $qty['base_quantity'], $index + 1);
+            }
+
             SalesInvoiceLine::query()->create([
                 'sales_invoice_id' => $invoice->id,
                 'sales_order_line_id' => isset($row['sales_order_line_id']) && $row['sales_order_line_id'] !== null && $row['sales_order_line_id'] !== ''
@@ -414,6 +422,7 @@ class SalesInvoiceDraftService
                 'warehouse_id' => $warehouseId,
                 'lot_id' => $lotId,
                 'serial_numbers' => $serialNumbers,
+                'components' => $components,
                 'sort_order' => $index + 1,
                 'quantity' => $qty['quantity'],
                 'base_quantity' => $qty['base_quantity'],

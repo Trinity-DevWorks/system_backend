@@ -45,6 +45,7 @@ return [
                 'item_attributes',
                 'price_changes',
                 'price_below_cost_override',
+                'cost_prices',
             ],
         ],
         'sales' => [

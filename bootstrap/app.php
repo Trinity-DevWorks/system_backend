@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Middleware\CheckLookupAccess;
 use App\Http\Middleware\CheckPermission;
 use App\Http\Middleware\EnsureModule;
 use App\Http\Middleware\EnsureSuperAdmin;
@@ -49,6 +50,7 @@ return Application::configure(basePath: dirname(__DIR__))
         // statefulApi() only if you add the SPA flow: GET /sanctum/csrf-cookie then POST with X-XSRF-TOKEN.
         $middleware->alias([
             'check.permission' => CheckPermission::class,
+            'check.lookup' => CheckLookupAccess::class,
             'ensure.module' => EnsureModule::class,
             'ensure.active' => EnsureUserIsActive::class,
             'ensure.super_admin' => EnsureSuperAdmin::class,
@@ -113,7 +115,8 @@ return Application::configure(basePath: dirname(__DIR__))
 
         $exceptions->render(function (QueryException $e, Request $request) use ($wantsEnvelope) {
             if ($wantsEnvelope($request)) {
-                return QueryExceptionMapper::tryForeignKeyViolationResponse($e);
+                return QueryExceptionMapper::tryInvalidValueResponse($e)
+                    ?? QueryExceptionMapper::tryForeignKeyViolationResponse($e);
             }
         });
 

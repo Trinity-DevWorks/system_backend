@@ -6,6 +6,7 @@ namespace App\Modules\CompanySetting\DTOs;
 
 use App\Modules\CompanySetting\Models\CompanySetting;
 use App\Modules\Currency\Models\Currency;
+use App\Modules\Inventory\Stock\Support\CostingMethodLock;
 
 readonly class CompanySettingResponseData
 {
@@ -25,6 +26,7 @@ readonly class CompanySettingResponseData
         public string $taxPriceMode,
         public bool $allowNegativeStock,
         public string $inventoryCostingMethod,
+        public bool $inventoryCostingMethodLocked,
         public string $priceRoundingMode,
         public int $priceDecimalPlaces,
         public int $fiscalYearStartMonth,
@@ -53,6 +55,7 @@ readonly class CompanySettingResponseData
             taxPriceMode: $settings->tax_price_mode->value,
             allowNegativeStock: (bool) $settings->allow_negative_stock,
             inventoryCostingMethod: $settings->inventory_costing_method->value,
+            inventoryCostingMethodLocked: CostingMethodLock::company(),
             priceRoundingMode: $settings->price_rounding_mode->value,
             priceDecimalPlaces: (int) $settings->price_decimal_places,
             fiscalYearStartMonth: (int) ($settings->fiscal_year_start_month ?? 1),
@@ -83,6 +86,7 @@ readonly class CompanySettingResponseData
             'tax_price_mode' => $this->taxPriceMode,
             'allow_negative_stock' => $this->allowNegativeStock,
             'inventory_costing_method' => $this->inventoryCostingMethod,
+            'inventory_costing_method_locked' => $this->inventoryCostingMethodLocked,
             'price_rounding_mode' => $this->priceRoundingMode,
             'price_decimal_places' => $this->priceDecimalPlaces,
             'fiscal_year_start_month' => $this->fiscalYearStartMonth,

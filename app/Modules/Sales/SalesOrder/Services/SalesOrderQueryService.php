@@ -30,7 +30,8 @@ class SalesOrderQueryService
                 'salesQuotation:id,quotation_number',
                 'createdByUser:id,name,email',
             ])
-            ->withCount('lines');
+            ->withCount('lines')
+            ->withExists(['lines as can_invoice' => fn (Builder $q) => $q->whereColumn('base_quantity', '>', 'invoiced_base_quantity')->whereColumn('base_quantity', '>', 'delivered_base_quantity'), 'lines as can_deliver' => fn (Builder $q) => $q->whereColumn('base_quantity', '>', 'delivered_base_quantity')]);
 
         $this->warehouseService->applyVisibleWarehouseConstraint($query, 'warehouse_id');
 

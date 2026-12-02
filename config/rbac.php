@@ -146,6 +146,11 @@ return [
             'label' => 'Scale Labels',
             'actions' => ['view', 'print'],
         ],
+        // Lets a role see item cost prices (on items, units and document lines).
+        'cost_prices' => [
+            'label' => 'See Cost Prices',
+            'actions' => ['view'],
+        ],
         // Lets a role save a selling price that is below the item's current cost.
         'price_below_cost_override' => [
             'label' => 'Allow Prices Below Cost',

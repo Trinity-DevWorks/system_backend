@@ -5,8 +5,6 @@ namespace App\Modules\Inventory\Item\Support;
 use App\Modules\Inventory\Item\Models\BundleItem;
 use App\Modules\Inventory\Item\Models\Item;
 use App\Modules\Inventory\Item\Models\RecipeItem;
-use App\Modules\Inventory\Stock\Models\BundleExplosion;
-use App\Modules\Inventory\Stock\Models\BundleExplosionLine;
 use App\Modules\Inventory\Stock\Models\Production;
 use App\Modules\Inventory\Stock\Models\ProductionLine;
 use App\Modules\Inventory\Stock\Models\StockBalance;
@@ -33,8 +31,6 @@ final class ItemDeleteRules
             || StockTransferLine::query()->where('item_id', $item->id)->exists()
             || Production::query()->where('item_id', $item->id)->exists()
             || ProductionLine::query()->where('item_id', $item->id)->exists()
-            || BundleExplosion::query()->where('item_id', $item->id)->exists()
-            || BundleExplosionLine::query()->where('item_id', $item->id)->exists()
             || StockCountLine::query()->where('item_id', $item->id)->exists()
         ) {
             abort(409, 'Cannot delete item: stock records exist.', ['X-Error-Code' => 'ITEM_DELETE_REFERENCED_BY_STOCK']);

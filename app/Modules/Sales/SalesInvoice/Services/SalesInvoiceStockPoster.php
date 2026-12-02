@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Modules\Sales\SalesInvoice\Services;
 
-use App\Modules\Inventory\Item\Models\BundleItem;
 use App\Modules\Inventory\Item\Models\Item;
 use App\Modules\Inventory\Item\Support\RecipeConsumption;
 use App\Modules\Inventory\Stock\DTOs\StockMovementData;
@@ -12,6 +11,8 @@ use App\Modules\Inventory\Stock\Services\StockMovementService;
 use App\Modules\Sales\SalesInvoice\Models\SalesInvoice;
 use App\Modules\Sales\SalesInvoice\Models\SalesInvoiceLine;
 use App\Modules\Sales\SalesInvoice\Support\SalesInvoiceRules;
+use App\Modules\Sales\Support\BundleComponents;
+use App\Support\Decimal;
 
 /**
  * Stock: takes the sold goods out of their warehouses (bundles as their components, made-on-sale items as
@@ -106,45 +107,22 @@ class SalesInvoiceStockPoster
         Item $bundle,
         ?string $userId,
     ): void {
-        $components = BundleItem::query()
-            ->where('bundle_item_id', $bundle->id)
-            ->with('childItem.itemType')
-            ->get();
-
-        if ($components->isEmpty()) {
-            abort(422, 'Bundle has no components.', ['X-Error-Code' => 'SALES_INVOICE_BUNDLE_EMPTY']);
-        }
+        BundleComponents::assertHasComponents($bundle);
 
         $warehouseId = (int) ($line->warehouse_id ?? $invoice->warehouse_id);
+        // " bundle " in the note lets reports and credit notes find the component cost.
         $note = trim('SI '.$invoice->invoice_number).' bundle '.$bundle->item_code;
 
-        foreach ($components as $component) {
-            $child = $component->childItem;
-            if (! $child instanceof Item || ! $child->track_inventory) {
-                continue;
-            }
-            if ($child->track_lots) {
-                abort(422, 'Lot-tracked bundle components cannot be sold on an invoice. Explode the bundle first.', [
-                    'X-Error-Code' => 'SALES_INVOICE_BUNDLE_LOT_NOT_SUPPORTED',
-                ]);
-            }
-            if ($child->track_serials) {
-                abort(422, 'Bundles with serial-numbered components cannot be sold on an invoice. Explode the bundle first.', [
-                    'X-Error-Code' => 'SALES_INVOICE_BUNDLE_SERIAL_NOT_SUPPORTED',
-                ]);
-            }
-
-            $baseQty = bcmul((string) $line->base_quantity, (string) $component->quantity, 6);
-            $outbound = bcmul($baseQty, '-1', 6);
-
+        foreach (BundleComponents::resolve($bundle, $line->components, (string) $line->base_quantity) as $component) {
             $this->stockMovementService->post(StockMovementData::forSaleBundleComponent(
-                itemId: (string) $child->id,
+                itemId: (string) $component['item']->id,
                 warehouseId: $warehouseId,
-                quantityDelta: $outbound,
+                quantityDelta: Decimal::neg($component['quantity'], 6),
                 salesInvoiceId: (string) $invoice->id,
                 notes: $note,
                 userId: $userId,
-            ));
+                lotId: $component['lot_id'],
+            )->withSerials($component['serial_numbers'], 'customer', (string) $invoice->customer_id));
         }
     }
 }

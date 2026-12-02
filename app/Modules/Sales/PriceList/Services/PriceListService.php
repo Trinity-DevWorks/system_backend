@@ -133,6 +133,7 @@ class PriceListService
             if ($uom === null || (string) $uom->item_id !== $itemId) {
                 abort(422, 'Line '.($index + 1).': the unit does not belong to this item.', [
                     'X-Error-Code' => 'PRICE_LIST_ITEM_UOM_MISMATCH',
+                    'X-Error-Params' => (string) json_encode(['line' => $index + 1]),
                 ]);
             }
 
@@ -141,6 +142,7 @@ class PriceListService
             if (Decimal::isNegative($minQty) || Decimal::isNegative($price)) {
                 abort(422, 'Line '.($index + 1).': price and minimum quantity cannot be negative.', [
                     'X-Error-Code' => 'PRICE_LIST_ITEM_INVALID',
+                    'X-Error-Params' => (string) json_encode(['line' => $index + 1]),
                 ]);
             }
 
@@ -148,6 +150,7 @@ class PriceListService
             if (isset($seen[$key])) {
                 abort(422, 'Line '.($index + 1).': the same item, unit and minimum quantity appear twice.', [
                     'X-Error-Code' => 'PRICE_LIST_DUPLICATE_ITEM',
+                    'X-Error-Params' => (string) json_encode(['line' => $index + 1]),
                 ]);
             }
             $seen[$key] = true;

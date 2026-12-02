@@ -103,6 +103,7 @@ readonly class SalesCreditNoteResponseData
             'warehouse_id' => $line->warehouse_id,
             'lot_id' => $line->lot_id,
             'serial_numbers' => $line->serial_numbers ?? [],
+            'components' => $line->components ?? [],
             'quantity' => (string) $line->quantity,
             'base_quantity' => (string) $line->base_quantity,
             'conversion_factor' => (string) $line->conversion_factor,

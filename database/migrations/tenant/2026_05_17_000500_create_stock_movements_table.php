@@ -20,6 +20,8 @@ return new class extends Migration
             // the filled part at the new cost minus what it was sold at. Posted in the document's own entry.
             $table->decimal('negative_fill_quantity', 20, 6)->default(0);
             $table->decimal('cost_correction', 20, 4)->default(0);
+            // Outbound that took stock below zero: the part no inbound has covered yet.
+            $table->decimal('below_zero_open', 20, 6)->default(0);
             $table->string('type', 32);
             $table->string('reference_type', 100)->nullable();
             $table->uuid('reference_id')->nullable();

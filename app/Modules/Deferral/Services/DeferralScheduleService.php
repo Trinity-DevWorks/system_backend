@@ -21,6 +21,7 @@ use App\Modules\Deferral\Models\DeferralSchedule;
 use App\Modules\Deferral\Models\DeferralScheduleLine;
 use App\Modules\Deferral\Support\DeferralAccountRules;
 use App\Modules\Deferral\Support\DeferralScheduleCalculator;
+use App\Support\Decimal;
 use App\Support\DocumentNumberService;
 use App\Support\DocumentType;
 use App\Support\ExchangeRateSnapshot;
@@ -187,7 +188,7 @@ class DeferralScheduleService
     }
 
     /**
-     * @return array{schedule: DeferralSchedule, warnings: list<array{code: string, message: string}>}
+     * @return array{schedule: DeferralSchedule, warnings: list<array{code: string, message: string, params: array<string, string>}>}
      */
     public function activate(DeferralSchedule $schedule, ?string $userId): array
     {
@@ -195,7 +196,10 @@ class DeferralScheduleService
             $locked = $this->lockDraft($schedule);
             $warnings = $this->balanceWarnings($locked);
             if ($warnings !== [] && (bool) config('accounting.deferrals.strict_balance_check')) {
-                abort(422, $warnings[0]['message'], ['X-Error-Code' => 'DEFERRAL_INSUFFICIENT_BALANCE']);
+                abort(422, $warnings[0]['message'], [
+                    'X-Error-Code' => 'DEFERRAL_INSUFFICIENT_BALANCE',
+                    'X-Error-Params' => (string) json_encode($warnings[0]['params']),
+                ]);
             }
             $locked->schedule_number = $this->numbers->next(DocumentType::DeferralSchedule, (int) $locked->branch_id, $locked->start_date);
             $locked->status = DeferralStatus::Active;
@@ -222,7 +226,7 @@ class DeferralScheduleService
         return DB::transaction(function () use ($schedule, $reason, $userId): DeferralSchedule {
             $locked = DeferralSchedule::query()->whereKey($schedule->id)->lockForUpdate()->firstOrFail();
             if ($locked->status->isTerminal()) {
-                abort(422, 'This schedule is already finished.', ['X-Error-Code' => 'DEFERRAL_NOT_ACTIVE']);
+                abort(422, 'This schedule is already finished.', ['X-Error-Code' => 'DEFERRAL_FINISHED']);
             }
             if ($locked->lines()->where('status', DeferralLineStatus::Posted->value)->exists()) {
                 abort(422, 'Reverse the posted recognition lines before cancelling this schedule.', [
@@ -322,7 +326,7 @@ class DeferralScheduleService
         );
         $total = JournalMath::store(JournalMath::round($data['total_amount'] ?? $existing?->total_amount ?? 0));
         if (! JournalMath::isPositive($total)) {
-            abort(422, 'The amount to defer must be greater than zero.', ['X-Error-Code' => 'DEFERRAL_INVALID_PERIOD']);
+            abort(422, 'The amount to defer must be greater than zero.', ['X-Error-Code' => 'DEFERRAL_AMOUNT_INVALID']);
         }
         $primary = JournalMath::store(JournalMath::round(
             ExchangeRateSnapshot::toPrimary($total, $rate, JournalMath::WORK_SCALE)
@@ -389,7 +393,7 @@ class DeferralScheduleService
         return DB::transaction(function () use ($schedule, $from, $to, $message): DeferralSchedule {
             $locked = DeferralSchedule::query()->whereKey($schedule->id)->lockForUpdate()->firstOrFail();
             if ($locked->status !== $from) {
-                abort(422, $message, ['X-Error-Code' => 'DEFERRAL_NOT_ACTIVE']);
+                abort(422, $message, ['X-Error-Code' => $from === DeferralStatus::Paused ? 'DEFERRAL_NOT_PAUSED' : 'DEFERRAL_NOT_ACTIVE']);
             }
             $locked->status = $to;
             $locked->save();
@@ -414,7 +418,7 @@ class DeferralScheduleService
     }
 
     /**
-     * @return list<array{code: string, message: string}>
+     * @return list<array{code: string, message: string, params: array<string, string>}>
      */
     private function balanceWarnings(DeferralSchedule $schedule): array
     {
@@ -433,6 +437,7 @@ class DeferralScheduleService
 
         return [[
             'code' => 'DEFERRAL_INSUFFICIENT_BALANCE',
+            'params' => ['balance' => Decimal::round($balance, JournalMath::scale()), 'total' => Decimal::round((string) $schedule->total_amount_primary, JournalMath::scale())],
             'message' => 'The deferral account balance ('.$balance.') is lower than this schedule ('.(string) $schedule->total_amount_primary.').',
         ]];
     }

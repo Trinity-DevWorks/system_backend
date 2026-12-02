@@ -17,6 +17,8 @@ return new class extends Migration
             $table->foreignId('item_uom_id')->nullable()->constrained('item_uoms')->nullOnDelete();
             $table->foreignId('warehouse_id')->nullable()->constrained('warehouses')->restrictOnDelete();
             $table->foreignId('lot_id')->nullable()->constrained('inventory_lots')->nullOnDelete();
+            // Lots and serials picked for a bundle's components.
+            $table->json('components')->nullable();
             $table->unsignedInteger('sort_order')->default(0);
             $table->decimal('quantity', 14, 6);
             $table->decimal('base_quantity', 14, 6);

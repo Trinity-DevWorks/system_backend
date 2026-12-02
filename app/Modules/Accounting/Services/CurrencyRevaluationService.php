@@ -166,7 +166,7 @@ class CurrencyRevaluationService
             ->orderByDesc('source_id')
             ->value('source_id');
         if ($latest !== null && $date <= (string) $latest) {
-            abort(422, 'Choose a date after the last currency revaluation ('.$latest.').', ['X-Error-Code' => 'CURRENCY_REVALUATION_OVERLAP']);
+            abort(422, 'Choose a date after the last currency revaluation ('.$latest.').', ['X-Error-Code' => 'CURRENCY_REVALUATION_OVERLAP', 'X-Error-Params' => (string) json_encode(['date' => (string) $latest])]);
         }
     }
 

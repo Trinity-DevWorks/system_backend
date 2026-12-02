@@ -64,6 +64,7 @@ class AccountingPeriodService
                 if ($date === null || $date < $end) {
                     abort(422, 'Reverse the closed year before moving the lock earlier than '.$end.'.', [
                         'X-Error-Code' => 'PERIOD_REOPEN_CLOSED_YEAR',
+                        'X-Error-Params' => (string) json_encode(['date' => $end]),
                     ]);
                 }
             }
