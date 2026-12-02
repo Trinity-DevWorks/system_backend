@@ -8,6 +8,7 @@ use App\Modules\Inventory\Item\Models\ItemUom;
 use App\Modules\Inventory\Item\Support\ItemDeleteRules;
 use App\Modules\Inventory\Stock\Models\InventorySerial;
 use App\Modules\Inventory\Stock\Models\StockBalance;
+use App\Modules\Inventory\Stock\Support\CostingMethodLock;
 use App\Support\ListPagination;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -221,7 +222,18 @@ class ItemService
                 );
             }
 
-            $item->update($data->toArray());
+            $values = $data->toArray();
+            if (CostingMethodLock::blocksItemChange($item, $data->costingMethod)) {
+                if ($data->trackInventory) {
+                    abort(422, 'The costing method cannot change after this item has had stock movements.', [
+                        'X-Error-Code' => 'ITEM_COSTING_METHOD_LOCKED',
+                    ]);
+                }
+                // Tracking turned off: the method stays, for when it is turned on again.
+                $values['costing_method'] = $item->costing_method;
+            }
+
+            $item->update($values);
 
             return $item->load(['itemType', 'category', 'brand', 'unitGroup', 'baseUom', 'vatGroup']);
         });

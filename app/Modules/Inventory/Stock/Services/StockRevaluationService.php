@@ -222,6 +222,7 @@ class StockRevaluationService
                 if (bccomp($qty, '0', InventoryCostingMath::QTY_SCALE) <= 0) {
                     abort(422, 'Cannot revalue zero or negative on-hand quantity.', [
                         'X-Error-Code' => 'STOCK_REVALUATION_NO_QTY',
+                        'X-Error-Params' => (string) json_encode(['item' => $item->name]),
                     ]);
                 }
 

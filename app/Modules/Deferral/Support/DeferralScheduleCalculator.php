@@ -31,13 +31,13 @@ final class DeferralScheduleCalculator
         $start = $start->copy()->startOfDay();
         $end = $end->copy()->startOfDay();
         if ($end->lt($start)) {
-            $this->fail('The end date cannot be before the start date.');
+            $this->fail('The end date cannot be before the start date.', 'DEFERRAL_END_BEFORE_START');
         }
 
         $periods = $this->periods($start, $end, $method);
         $max = (int) config('accounting.deferrals.max_periods', 120);
         if (count($periods) > $max) {
-            $this->fail("A schedule cannot cover more than {$max} periods.");
+            $this->fail("A schedule cannot cover more than {$max} periods.", 'DEFERRAL_TOO_LONG', ['max' => $max]);
         }
         if ($periods === []) {
             $this->fail('The deferral period does not cover any month.');
@@ -81,7 +81,7 @@ final class DeferralScheduleCalculator
         $remaining = JournalMath::store(JournalMath::sub((string) $schedule->total_amount, (string) $schedule->recognized_amount));
         $remainingPrimary = JournalMath::store(JournalMath::sub((string) $schedule->total_amount_primary, (string) $schedule->recognized_amount_primary));
         if (! JournalMath::isPositive($remaining, JournalMath::STORAGE_SCALE)) {
-            $this->fail('There is no remaining amount to reschedule.');
+            $this->fail('There is no remaining amount to reschedule.', 'DEFERRAL_NOTHING_LEFT');
         }
 
         $built = $this->build(
@@ -145,7 +145,7 @@ final class DeferralScheduleCalculator
         for ($i = 0; $i < $count - 1; $i++) {
             $cumulativeWeight = bcadd($cumulativeWeight, $weights[$i], 4);
             $raw = bcdiv(bcmul($total, $cumulativeWeight, 12), $weightTotal, 12);
-            $cum = JournalMath::round($raw, JournalMath::STORAGE_SCALE);
+            $cum = JournalMath::round($raw);
             $amounts[] = JournalMath::store(JournalMath::sub($cum, $cumulative));
             $cumulative = $cum;
         }
@@ -159,8 +159,11 @@ final class DeferralScheduleCalculator
         return (int) $start->copy()->startOfDay()->diffInDays($end->copy()->startOfDay()) + 1;
     }
 
-    private function fail(string $message): never
+    /**
+     * @param  array<string, scalar>  $params
+     */
+    private function fail(string $message, string $code = 'DEFERRAL_INVALID_PERIOD', array $params = []): never
     {
-        abort(422, $message, ['X-Error-Code' => 'DEFERRAL_INVALID_PERIOD']);
+        abort(422, $message, ['X-Error-Code' => $code, 'X-Error-Params' => (string) json_encode((object) $params)]);
     }
 }

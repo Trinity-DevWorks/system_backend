@@ -68,7 +68,7 @@ jobs:
           touch .env
           php -r "file_put_contents('.env', 'APP_KEY='.PHP_EOL);"
           php artisan key:generate --force
-      # Attachment feature tests need a local Postgres + tenant schema; skip in CI.
+      # Feature tests share one company: built once per run, reset before each test (see TenantSnapshot).
       - name: PHPUnit
         run: php artisan test
 

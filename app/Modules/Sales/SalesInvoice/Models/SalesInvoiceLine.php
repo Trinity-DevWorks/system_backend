@@ -17,6 +17,7 @@ use OwenIt\Auditing\Contracts\Auditable as AuditableContract;
 
 /**
  * @property list<string>|null $serial_numbers
+ * @property list<array<string, mixed>>|null $components lots and serials of a bundle's components (see BundleComponents)
  */
 #[Fillable([
     'sales_invoice_id',
@@ -27,6 +28,7 @@ use OwenIt\Auditing\Contracts\Auditable as AuditableContract;
     'warehouse_id',
     'lot_id',
     'serial_numbers',
+    'components',
     'sort_order',
     'quantity',
     'base_quantity',
@@ -53,6 +55,7 @@ class SalesInvoiceLine extends Model implements AuditableContract
     {
         return [
             'serial_numbers' => 'array',
+            'components' => 'array',
             'quantity' => 'decimal:6',
             'base_quantity' => 'decimal:6',
             'conversion_factor' => 'decimal:6',

@@ -113,7 +113,14 @@ class StockReservationService
                     Decimal::round($mine, 2),
                     Decimal::round($available, 2),
                     Decimal::round($onHand, 2),
-                ), ['X-Error-Code' => 'STOCK_INSUFFICIENT_TO_RESERVE']);
+                ), [
+                    'X-Error-Code' => 'STOCK_INSUFFICIENT_TO_RESERVE',
+                    'X-Error-Params' => (string) json_encode([
+                        'item' => $item?->name ?? (string) $itemId,
+                        'needed' => Decimal::round($mine, 2),
+                        'available' => Decimal::round($available, 2),
+                    ]),
+                ]);
             }
         }
     }
@@ -142,7 +149,14 @@ class StockReservationService
                 $item->item_code ?: $item->name,
                 Decimal::round($warehouseOnHandBefore, 2),
                 Decimal::round($reserved, 2),
-            ), ['X-Error-Code' => 'STOCK_RESERVED']);
+            ), [
+                'X-Error-Code' => 'STOCK_RESERVED',
+                'X-Error-Params' => (string) json_encode([
+                    'item' => $item->name,
+                    'on_hand' => Decimal::round($warehouseOnHandBefore, 2),
+                    'reserved' => Decimal::round($reserved, 2),
+                ]),
+            ]);
         }
     }
 }

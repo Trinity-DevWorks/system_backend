@@ -8,12 +8,12 @@ use App\Modules\Accounting\Services\JournalPostingService;
 use App\Modules\Branch\Models\Branch;
 use App\Modules\Customer\Enums\LedgerReferenceType;
 use App\Modules\Customer\Services\CustomerLedgerService;
-use App\Modules\Inventory\Item\Models\BundleItem;
 use App\Modules\Inventory\Item\Models\Item;
 use App\Modules\Inventory\Item\Support\RecipeConsumption;
 use App\Modules\Inventory\Stock\DTOs\StockMovementData;
 use App\Modules\Inventory\Stock\Enums\StockMovementType;
 use App\Modules\Inventory\Stock\Models\StockMovement;
+use App\Modules\Inventory\Stock\Models\StockNegativeFill;
 use App\Modules\Inventory\Stock\Services\InventorySerialService;
 use App\Modules\Inventory\Stock\Services\StockMovementService;
 use App\Modules\Inventory\Stock\Support\InventoryCostingMath;
@@ -28,6 +28,7 @@ use App\Modules\Sales\SalesInvoice\Enums\SalesInvoiceStatus;
 use App\Modules\Sales\SalesInvoice\Models\SalesInvoice;
 use App\Modules\Sales\SalesInvoice\Models\SalesInvoiceLine;
 use App\Modules\Sales\SalesInvoice\Support\SalesInvoiceRules;
+use App\Modules\Sales\Support\BundleComponents;
 use App\Modules\Sales\Support\DocumentTaxMode;
 use App\Modules\Warehouse\Services\WarehouseService;
 use App\Support\DocumentNumberService;
@@ -152,9 +153,12 @@ class SalesCreditNoteService
                 'line_total' => (string) $line->line_total,
                 'credited_total' => $used['line_total'],
                 'creditable_total' => ProportionalCredit::money($creditable),
-                'warehouse_id' => $line->warehouse_id,
+                // Bundles and made-on-sale items have no warehouse of their own: their goods left the invoice's.
+                'warehouse_id' => $line->warehouse_id ?? $invoice->warehouse_id,
                 'lot_id' => $line->lot_id,
                 'serial_numbers' => $line->serial_numbers ?? [],
+                'components' => $line->components ?? [],
+                'bundle_components' => $line->item !== null && SalesInvoiceRules::isBundleItem($line->item) ? BundleComponents::toPick($line->item) : [],
                 'track_serials' => (bool) ($line->item?->track_serials),
                 'track_inventory' => (bool) ($line->item?->track_inventory),
                 // Goods that come back (stocked items, bundles, made-on-sale items): the line asks restock or waste.
@@ -592,13 +596,14 @@ class SalesCreditNoteService
 
         $warehouseId = isset($row['warehouse_id']) && $row['warehouse_id'] !== null && $row['warehouse_id'] !== ''
             ? (int) $row['warehouse_id']
-            : ($source->warehouse_id !== null ? (int) $source->warehouse_id : null);
+            : $this->soldFromWarehouse($note, $source);
         if ($warehouseId !== null) {
             $this->warehouseService->assertVisibleById($warehouseId);
         }
 
         return [
             'serial_numbers' => $this->returnSerials($note, $source, $row, $base),
+            'components' => $this->returnComponents($note, $source, $row, $base),
             'sales_credit_note_id' => $note->id,
             'sales_invoice_line_id' => $source->id,
             'item_id' => $source->item_id,
@@ -884,6 +889,68 @@ class SalesCreditNoteService
         return $chosen;
     }
 
+    /** Warehouse an invoice line's goods left: its own, else the invoice's (bundles, made-on-sale items). */
+    private function soldFromWarehouse(SalesCreditNote $note, SalesInvoiceLine $source): ?int
+    {
+        if ($source->warehouse_id !== null) {
+            return (int) $source->warehouse_id;
+        }
+        $warehouseId = SalesInvoice::query()->whereKey($note->sales_invoice_id)->value('warehouse_id');
+
+        return $warehouseId !== null ? (int) $warehouseId : null;
+    }
+
+    /**
+     * Component lots and serials coming back with a returned bundle: picked from the ones sold on the invoice line.
+     *
+     * @param  array<string, mixed>  $row
+     * @return list<array<string, mixed>>|null
+     */
+    private function returnComponents(SalesCreditNote $note, SalesInvoiceLine $source, array $row, string $baseQuantity): ?array
+    {
+        $item = $source->item ?? Item::query()->findOrFail($source->item_id);
+        if ($note->type !== SalesCreditNoteType::Return || ! SalesInvoiceRules::isBundleItem($item)) {
+            return null;
+        }
+
+        return BundleComponents::forReturn($item, $source->components, $row['components'] ?? null, $baseQuantity, (string) $source->base_quantity);
+    }
+
+    /**
+     * A lot cannot come back more than it was sold on the invoice line (over all its returns).
+     *
+     * @param  list<array{item: Item, quantity: string, lot_id: ?int, serial_numbers: list<string>|null}>  $components
+     */
+    private function assertLotsNotOverReturned(SalesCreditNote $note, SalesCreditNoteLine $line, array $components): void
+    {
+        $sold = SalesInvoiceLine::query()->find($line->sales_invoice_line_id)?->components ?? [];
+        $earlier = SalesCreditNoteLine::query()
+            ->where('sales_invoice_line_id', $line->sales_invoice_line_id)
+            ->where('sales_credit_note_id', '!=', $note->id)
+            ->whereIn('sales_credit_note_id', SalesCreditNote::query()->where('status', SalesCreditNoteStatus::Posted->value)->select('id'))
+            ->get()
+            ->flatMap(fn (SalesCreditNoteLine $other): array => $other->components ?? [])
+            ->all();
+        foreach ($components as $component) {
+            if ($component['lot_id'] === null) {
+                continue;
+            }
+            $sum = function (array $rows) use ($component): string {
+                $total = '0';
+                foreach ($rows as $row) {
+                    if ((string) $row['item_id'] === (string) $component['item']->id && (int) ($row['lot_id'] ?? 0) === $component['lot_id']) {
+                        $total = bcadd($total, (string) $row['quantity'], 6);
+                    }
+                }
+
+                return $total;
+            };
+            if (bccomp(bcadd($sum($earlier), $component['quantity'], 6), $sum($sold), 6) > 0) {
+                $this->fail(sprintf('More of a lot of "%s" is coming back than was sold.', $component['item']->name), 'BUNDLE_COMPONENT_LOT_OVER_RETURNED');
+            }
+        }
+    }
+
     /**
      * Made-on-sale item put back in stock: its ingredients come back, at what they cost when sold.
      */
@@ -922,16 +989,16 @@ class SalesCreditNoteService
     {
         $item = $line->item ?? Item::query()->with('itemType')->findOrFail($line->item_id);
         $invoiceId = (string) $note->sales_invoice_id;
-        $warehouseId = (int) ($line->warehouse_id ?? SalesInvoiceLine::query()->whereKey($line->sales_invoice_line_id)->value('warehouse_id') ?? 0);
+        $warehouseId = (int) ($line->warehouse_id ?? $this->soldFromWarehouse($note, SalesInvoiceLine::query()->findOrFail($line->sales_invoice_line_id)) ?? 0);
         $baseQty = (string) $line->base_quantity;
 
         /** @var list<array{item_id: string, qty: string, type: StockMovementType, lot: ?int}> $parts */
         $parts = [];
         if (SalesInvoiceRules::isBundleItem($item)) {
-            foreach (BundleItem::query()->where('bundle_item_id', $item->id)->with('childItem')->get() as $component) {
-                if ($component->childItem instanceof Item && $component->childItem->track_inventory) {
-                    $parts[] = ['item_id' => (string) $component->child_item_id, 'qty' => bcmul($baseQty, (string) $component->quantity, 6), 'type' => StockMovementType::BundleSale, 'lot' => null];
-                }
+            $components = BundleComponents::resolve($item, $line->components, $baseQty);
+            $this->assertLotsNotOverReturned($note, $line, $components);
+            foreach ($components as $component) {
+                $parts[] = ['item_id' => (string) $component['item']->id, 'qty' => $component['quantity'], 'type' => StockMovementType::BundleSale, 'lot' => $component['lot_id']];
             }
         } elseif (RecipeConsumption::isMadeOnSale($item)) {
             foreach (RecipeConsumption::ingredients($item, $baseQty, 'SALES_CREDIT_NOTE') as $ingredient) {
@@ -951,43 +1018,32 @@ class SalesCreditNoteService
 
     private function postBundleReturn(SalesCreditNote $note, SalesCreditNoteLine $line, Item $bundle, int $warehouseId, ?string $userId): void
     {
-        $components = BundleItem::query()->where('bundle_item_id', $bundle->id)->with('childItem.itemType')->get();
-        if ($components->isEmpty()) {
-            $this->fail('Bundle has no components.', 'SALES_CREDIT_NOTE_BUNDLE_EMPTY');
-        }
-        $invoiceId = (string) $note->sales_invoice_id;
+        BundleComponents::assertHasComponents($bundle);
+        $invoice = SalesInvoice::query()->findOrFail($note->sales_invoice_id);
+        $components = BundleComponents::resolve($bundle, $line->components, (string) $line->base_quantity);
+        $this->assertLotsNotOverReturned($note, $line, $components);
         foreach ($components as $component) {
-            $child = $component->childItem;
-            if (! $child instanceof Item || ! $child->track_inventory) {
-                continue;
-            }
-            if ($child->track_lots) {
-                $this->fail('Lot-tracked bundle components cannot be returned on a credit note.', 'SALES_CREDIT_NOTE_BUNDLE_LOT_NOT_SUPPORTED');
-            }
-            if ($child->track_serials) {
-                $this->fail('Bundles with serial-numbered components cannot be returned on a credit note.', 'SALES_CREDIT_NOTE_BUNDLE_SERIAL_NOT_SUPPORTED');
-            }
-            $baseQty = bcmul((string) $line->base_quantity, (string) $component->quantity, 6);
             $valuation = $this->returnValuation(
                 (string) $note->id,
-                $invoiceId,
-                (string) $child->id,
+                (string) $invoice->id,
+                (string) $component['item']->id,
                 $warehouseId,
-                null,
+                $component['lot_id'],
                 StockMovementType::BundleSale,
-                $baseQty,
+                $component['quantity'],
             );
             $this->stockMovementService->post(StockMovementData::forSalesReturn(
-                itemId: (string) $child->id,
+                itemId: (string) $component['item']->id,
                 warehouseId: $warehouseId,
-                quantityDelta: $baseQty,
+                quantityDelta: $component['quantity'],
                 salesCreditNoteId: (string) $note->id,
                 unitCost: $valuation['unit_cost'],
                 itemUomId: null,
                 notes: trim('SCN '.$note->credit_note_number).' bundle '.$bundle->item_code,
                 userId: $userId,
+                lotId: $component['lot_id'],
                 valueDelta: $valuation['value'],
-            ));
+            )->withSerials($component['serial_numbers'], 'customer', (string) $invoice->customer_id));
         }
     }
 
@@ -1104,10 +1160,17 @@ class SalesCreditNoteService
 
         $qty = '0';
         $value = '0';
-        foreach ($query->get(['quantity_delta', 'value_delta']) as $movement) {
+        $movements = $query->get(['id', 'quantity_delta', 'value_delta']);
+        foreach ($movements as $movement) {
             $qty = bcadd($qty, (string) $movement->quantity_delta, 6);
             $value = bcadd($value, (string) $movement->value_delta, 4);
         }
+        // Sold below zero and covered since: the goods cost what they were covered at.
+        $covered = (string) StockNegativeFill::query()
+            ->whereIn('outbound_movement_id', $movements->modelKeys())
+            ->where('is_released', false)
+            ->sum('correction');
+        $value = bcsub($value, $covered, 4);
 
         return ['qty' => $qty, 'value' => $value];
     }

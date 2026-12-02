@@ -36,6 +36,7 @@ readonly class SalesInvoiceLineResponseData
             'warehouse_id' => $line->warehouse_id,
             'lot_id' => $line->lot_id,
             'serial_numbers' => $line->serial_numbers ?? [],
+            'components' => $line->components ?? [],
             'sort_order' => (int) $line->sort_order,
             'quantity' => (string) $line->quantity,
             'base_quantity' => (string) $line->base_quantity,

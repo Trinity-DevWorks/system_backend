@@ -26,6 +26,7 @@ use OwenIt\Auditing\Contracts\Auditable as AuditableContract;
     'outcome',
     'quantity',
     'base_quantity',
+    'value',
     'item_uom_id',
     'stock_adjustment_reason_id',
     'notes',
@@ -44,6 +45,7 @@ class StockTransferClosureLine extends Model implements AuditableContract
             'outcome' => StockTransferClosureOutcome::class,
             'quantity' => 'decimal:6',
             'base_quantity' => 'decimal:6',
+            'value' => 'decimal:4',
         ];
     }
 

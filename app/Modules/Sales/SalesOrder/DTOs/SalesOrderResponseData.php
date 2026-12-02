@@ -68,6 +68,8 @@ readonly class SalesOrderResponseData
             'cancelled_by' => self::userBrief($order->cancelledByUser),
             'cancelled_at' => $order->cancelled_at?->toIso8601String(),
             'lines_count' => $order->lines_count ?? null,
+            'can_invoice' => (bool) ($order->can_invoice ?? $order->lines()->toInvoice()->exists()),
+            'can_deliver' => (bool) ($order->can_deliver ?? $order->lines()->toDeliver()->exists()),
             'created_at' => (string) $order->created_at,
             'updated_at' => (string) $order->updated_at,
         ];

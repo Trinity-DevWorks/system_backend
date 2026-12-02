@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Inventory\Purchasing\LandedCost\Services;
 
 use App\Modules\Inventory\Purchasing\LandedCost\Enums\LandedCostMethod;
+use App\Modules\Inventory\Stock\Support\InventoryCostingMath;
 use App\Support\Decimal;
 
 /**
@@ -64,7 +65,7 @@ class LandedCostAllocator
         $allocated = '0';
         $largestKey = null;
         foreach ($bases as $key => $basis) {
-            $share = Decimal::round(Decimal::div(Decimal::mul($amount, $basis), $total, 12), 4);
+            $share = InventoryCostingMath::money(Decimal::div(Decimal::mul($amount, $basis), $total, 12));
             $out[$key] = ['basis' => Decimal::round($basis, 6), 'amount' => $share];
             $allocated = Decimal::add($allocated, $share);
             if ($largestKey === null || Decimal::cmp($basis, $bases[$largestKey]) > 0) {
@@ -92,7 +93,7 @@ class LandedCostAllocator
         foreach ($lines as $line) {
             $share = Decimal::round($manual[$line['key']] ?? '0', 4);
             if (Decimal::isNegative($share)) {
-                abort(422, 'Manual shares cannot be negative.', ['X-Error-Code' => 'LANDED_COST_MANUAL_MISMATCH']);
+                abort(422, 'Manual shares cannot be negative.', ['X-Error-Code' => 'LANDED_COST_MANUAL_NEGATIVE']);
             }
             $out[$line['key']] = ['basis' => $share, 'amount' => $share];
             $sum = Decimal::add($sum, $share);
@@ -101,6 +102,7 @@ class LandedCostAllocator
         if (Decimal::cmp(Decimal::round($sum, 4), $amount) !== 0) {
             abort(422, sprintf('Manual shares add up to %s, but the charge is %s.', Decimal::round($sum, 2), Decimal::round($amount, 2)), [
                 'X-Error-Code' => 'LANDED_COST_MANUAL_MISMATCH',
+                'X-Error-Params' => (string) json_encode(['shares' => Decimal::round($sum, 2), 'charge' => Decimal::round($amount, 2)]),
             ]);
         }
 

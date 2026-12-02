@@ -30,7 +30,6 @@ class ExactMathGuardTest extends TestCase
             'app/Modules/Accounting/Support/JournalMath.php',
             'app/Modules/Inventory/Stock/Support/InventoryCostingMath.php',
             'app/Modules/Inventory/Stock/Support/ProductionScale.php',
-            'app/Modules/Inventory/Stock/Support/BundleExplosionScale.php',
             'app/Modules/Inventory/Stock/Support/ReplenishmentAlertRules.php',
             'app/Modules/Inventory/Stock/Support/StockAdjustmentQuantity.php',
             'app/Modules/Sales/SalesInvoice/Support/SalesInvoiceLineQuantity.php',

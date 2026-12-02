@@ -19,6 +19,7 @@ use App\Modules\Inventory\Purchasing\Models\PurchaseInvoiceLine;
 use App\Modules\Inventory\Stock\Models\StockBalance;
 use App\Modules\Inventory\Stock\Services\InventoryCostingService;
 use App\Modules\Inventory\Stock\Services\StockMovementService;
+use App\Modules\Inventory\Stock\Support\InventoryCostingMath;
 use App\Modules\Treasury\Models\ExpenseVoucher;
 use App\Modules\Treasury\Models\ExpenseVoucherLine;
 use App\Support\Decimal;
@@ -157,9 +158,8 @@ class LandedCostService
                     continue;
                 }
 
-                $inventory = Decimal::round(Decimal::div(Decimal::mul($allocation->amount, $basis), $allocation->received_quantity, 12), 4);
-                $cogs = Decimal::round(Decimal::sub($allocation->amount, $inventory), 4);
-                $this->stockMovements->postLandedCost(
+                $inventory = InventoryCostingMath::money(Decimal::div(Decimal::mul($allocation->amount, $basis), $allocation->received_quantity, 12));
+                $added = $this->stockMovements->postLandedCost(
                     (string) $allocation->item_id,
                     (int) $allocation->warehouse_id,
                     $allocation->lot_id,
@@ -169,6 +169,8 @@ class LandedCostService
                     $label,
                     $userId,
                 );
+                $inventory = (string) ($added->value_delta ?? '0');
+                $cogs = Decimal::round(Decimal::sub($allocation->amount, $inventory), 4);
                 $allocation->update(['on_hand_basis' => $basis, 'inventory_amount' => $inventory, 'cogs_amount' => $cogs, 'variance_amount' => '0']);
                 $totals['inventory'] = Decimal::add($totals['inventory'], $inventory);
                 $totals['cogs'] = Decimal::add($totals['cogs'], $cogs);
@@ -215,8 +217,8 @@ class LandedCostService
                     $balance = StockBalance::lockRow((string) $allocation->item_id, (int) $allocation->warehouse_id, $allocation->lot_id);
                     $current = $this->costing->landedCostBasis($item, $balance, $allocation->source_movement_id, (string) $allocation->received_quantity) ?? '0';
                     $ratioBasis = Decimal::min($current, $allocation->on_hand_basis);
-                    $inventory = Decimal::round(Decimal::div(Decimal::mul($allocation->inventory_amount, $ratioBasis), $allocation->on_hand_basis, 12), 4);
-                    $this->stockMovements->postLandedCost(
+                    $inventory = InventoryCostingMath::money(Decimal::div(Decimal::mul($allocation->inventory_amount, $ratioBasis), $allocation->on_hand_basis, 12));
+                    $removed = $this->stockMovements->postLandedCost(
                         (string) $allocation->item_id,
                         (int) $allocation->warehouse_id,
                         $allocation->lot_id,
@@ -226,6 +228,7 @@ class LandedCostService
                         $label,
                         $userId,
                     );
+                    $inventory = Decimal::neg($removed->value_delta ?? '0', 4);
                 }
                 $totals['inventory'] = Decimal::add($totals['inventory'], $inventory);
                 $totals['cogs'] = Decimal::add($totals['cogs'], Decimal::sub($allocation->amount, $inventory));
@@ -404,6 +407,7 @@ class LandedCostService
             if ($strict && Decimal::cmp($amount, $source['open_amount'], 4) > 0) {
                 abort(422, sprintf('%s %s has only %s left to use.', $source['document_number'], $source['label'] ?? '', Decimal::round($source['open_amount'], 2)), [
                     'X-Error-Code' => 'LANDED_COST_CHARGE_EXCEEDS_OPEN',
+                    'X-Error-Params' => (string) json_encode(['document' => (string) $source['document_number'], 'open' => Decimal::round($source['open_amount'], 2)]),
                 ]);
             }
             $method = LandedCostMethod::tryFrom((string) ($row['method'] ?? 'value')) ?? LandedCostMethod::Value;

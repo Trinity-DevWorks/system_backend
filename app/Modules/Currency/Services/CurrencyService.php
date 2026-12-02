@@ -53,7 +53,6 @@ class CurrencyService
         'stock_counts',
         'stock_revaluations',
         'productions',
-        'bundle_explosions',
         'stock_transfers',
         'stock_transfer_receipts',
         'stock_transfer_closures',

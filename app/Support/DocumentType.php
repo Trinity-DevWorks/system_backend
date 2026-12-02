@@ -31,7 +31,6 @@ enum DocumentType: string
     case StockCount = 'stock_count';
     case OpeningStock = 'opening_stock';
     case Production = 'production';
-    case BundleExplosion = 'bundle_explosion';
     case StockRevaluation = 'stock_revaluation';
     case PriceChange = 'price_change';
     case JournalEntry = 'journal_entry';
@@ -70,7 +69,6 @@ enum DocumentType: string
             self::StockCount => 'CNT',
             self::OpeningStock => 'OS',
             self::Production => 'PRD',
-            self::BundleExplosion => 'BEX',
             self::StockRevaluation => 'SRV',
             self::PriceChange => 'PCH',
             self::JournalEntry => 'JE',

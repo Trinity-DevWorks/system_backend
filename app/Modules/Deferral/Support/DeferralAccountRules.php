@@ -25,12 +25,13 @@ final class DeferralAccountRules
     {
         if (! $account->isPostable() || $account->type === null || $account->type->value !== $type) {
             abort(422, "Choose an active, non-group {$type} account for the {$which} side.", [
-                'X-Error-Code' => 'DEFERRAL_ACCOUNT_INVALID',
+                'X-Error-Code' => $which === 'recognition' ? 'DEFERRAL_RECOGNITION_ACCOUNT_INVALID' : 'DEFERRAL_ACCOUNT_INVALID',
             ]);
         }
         if ($currencyId !== null && $account->currency_id !== null && (int) $account->currency_id !== $currencyId) {
             abort(422, "Account {$account->code} uses a different currency.", [
-                'X-Error-Code' => 'DEFERRAL_ACCOUNT_INVALID',
+                'X-Error-Code' => 'DEFERRAL_ACCOUNT_CURRENCY',
+                'X-Error-Params' => (string) json_encode(['account' => $account->code]),
             ]);
         }
 
@@ -39,7 +40,8 @@ final class DeferralAccountRules
             $role = $roleValue instanceof AccountRole ? $roleValue : AccountRole::tryFrom((string) $roleValue);
             if ($role?->isControlled()) {
                 abort(422, "Account {$account->code} is controlled by documents and cannot be used on a deferral.", [
-                    'X-Error-Code' => 'DEFERRAL_ACCOUNT_INVALID',
+                    'X-Error-Code' => 'DEFERRAL_ACCOUNT_CONTROLLED',
+                    'X-Error-Params' => (string) json_encode(['account' => $account->code]),
                 ]);
             }
         }

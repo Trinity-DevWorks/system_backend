@@ -7,6 +7,9 @@ namespace App\Modules\Inventory\Item\DTOs;
 use App\Modules\Inventory\Item\Models\Item;
 use App\Modules\Inventory\Item\Models\ItemBarcode;
 use App\Modules\Inventory\Item\Models\ItemUom;
+use App\Modules\Sales\SalesInvoice\Support\SalesInvoiceRules;
+use App\Modules\Sales\Support\BundleComponents;
+use App\Support\CostVisibility;
 use Illuminate\Support\Collection;
 
 /**
@@ -61,7 +64,7 @@ readonly class InvoiceItemResponseData
     /**
      * UOMs with resolved barcode + prices for one selected invoice line item.
      *
-     * @return array{item_id: string, item_uoms: list<array<string, mixed>>}
+     * @return array{item_id: string, item_uoms: list<array<string, mixed>>, bundle_components: list<array<string, mixed>>}
      */
     public static function lineSetup(Item $item): array
     {
@@ -86,6 +89,8 @@ readonly class InvoiceItemResponseData
         return [
             'item_id' => $item->id,
             'item_uoms' => $uoms,
+            // A bundle's components whose lots or serials are picked on the line.
+            'bundle_components' => SalesInvoiceRules::isBundleItem($item) ? BundleComponents::toPick($item) : [],
         ];
     }
 
@@ -103,7 +108,7 @@ readonly class InvoiceItemResponseData
             'conversion_factor' => (string) $row->conversion_factor,
             'barcode' => $barcode,
             'selling_price' => $row->selling_price !== null ? (string) $row->selling_price : null,
-            'cost_price' => $row->cost_price !== null ? (string) $row->cost_price : null,
+            'cost_price' => CostVisibility::show($row->cost_price),
             'is_base' => (bool) $row->is_base,
             'is_default_sale' => (bool) $row->is_default_sale,
             'is_default_purchase' => (bool) $row->is_default_purchase,

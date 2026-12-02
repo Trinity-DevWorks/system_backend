@@ -6,7 +6,6 @@ namespace App\Modules\Sales\DeliveryNote\Services;
 
 use App\Modules\Accounting\Services\JournalPostingService;
 use App\Modules\Currency\Models\Currency;
-use App\Modules\Inventory\Item\Models\BundleItem;
 use App\Modules\Inventory\Item\Models\Item;
 use App\Modules\Inventory\Item\Models\ItemUom;
 use App\Modules\Inventory\Item\Support\RecipeConsumption;
@@ -24,6 +23,7 @@ use App\Modules\Sales\SalesOrder\Enums\SalesOrderStatus;
 use App\Modules\Sales\SalesOrder\Models\SalesOrder;
 use App\Modules\Sales\SalesOrder\Models\SalesOrderLine;
 use App\Modules\Sales\SalesOrder\Services\SalesOrderFulfillment;
+use App\Modules\Sales\Support\BundleComponents;
 use App\Modules\Sales\Support\CommercialLineBuilder;
 use App\Modules\Sales\Support\CommercialLineQuantity;
 use App\Modules\Sales\Support\DocumentTaxMode;
@@ -148,14 +148,15 @@ class DeliveryNoteService
         $order->loadMissing('customer');
 
         $lines = [];
-        foreach (SalesOrderLine::query()->where('sales_order_id', $order->id)->with(['item:id,item_code,name,track_lots,track_serials'])->orderBy('id')->get() as $line) {
+        foreach (SalesOrderLine::query()->where('sales_order_id', $order->id)->with(['item:id,item_code,name,track_inventory,track_lots,track_serials'])->orderBy('id')->get() as $line) {
             $qty = $line->undeliveredQuantity();
             if (Decimal::isPositive($qty)) {
                 $lines[] = [
                     'sales_order_line_id' => (int) $line->id,
                     'item_id' => (string) $line->item_id,
-                    'item' => $line->item ? ['id' => (string) $line->item->id, 'item_code' => $line->item->item_code, 'name' => $line->item->name, 'track_lots' => (bool) $line->item->track_lots, 'track_serials' => (bool) $line->item->track_serials] : null,
+                    'item' => $line->item ? ['id' => (string) $line->item->id, 'item_code' => $line->item->item_code, 'name' => $line->item->name, 'track_inventory' => (bool) $line->item->track_inventory, 'track_lots' => (bool) $line->item->track_lots, 'track_serials' => (bool) $line->item->track_serials] : null,
                     'item_uom_id' => $line->item_uom_id,
+                    'conversion_factor' => (string) ($line->conversion_factor ?? '1'),
                     'quantity' => Decimal::round($qty, 6),
                     'description' => $line->description,
                 ];
@@ -421,6 +422,7 @@ class DeliveryNoteService
                     || (int) ($orderLine->item_uom_id ?? 0) !== (int) ($qty['item_uom_id'] ?? 0)) {
                     abort(422, 'Line '.($index + 1).': does not match the sales order line.', [
                         'X-Error-Code' => 'DELIVERY_NOTE_ORDER_LINE_MISMATCH',
+                        'X-Error-Params' => (string) json_encode(['line' => $index + 1]),
                     ]);
                 }
             }
@@ -435,17 +437,27 @@ class DeliveryNoteService
             $lotId = isset($row['lot_id']) && $row['lot_id'] !== '' && $row['lot_id'] !== null ? (int) $row['lot_id'] : null;
             if ($item->track_lots) {
                 if ($lotId === null) {
-                    abort(422, 'Line '.($index + 1).': select a lot for this item.', ['X-Error-Code' => 'STOCK_LOT_REQUIRED']);
+                    abort(422, 'Line '.($index + 1).': select a lot for this item.', [
+                        'X-Error-Code' => 'STOCK_LOT_REQUIRED',
+                        'X-Error-Params' => (string) json_encode(['line' => $index + 1]),
+                    ]);
                 }
                 $lot = InventoryLot::query()->findOrFail($lotId);
                 if ((string) $lot->item_id !== (string) $item->id) {
-                    abort(422, 'Line '.($index + 1).': lot does not belong to this item.', ['X-Error-Code' => 'DELIVERY_NOTE_LOT_ITEM_MISMATCH']);
+                    abort(422, 'Line '.($index + 1).': lot does not belong to this item.', [
+                        'X-Error-Code' => 'DELIVERY_NOTE_LOT_ITEM_MISMATCH',
+                        'X-Error-Params' => (string) json_encode(['line' => $index + 1]),
+                    ]);
                 }
             } else {
                 $lotId = null;
             }
 
             $serialNumbers = app(InventorySerialService::class)->forLine($item, $row['serial_numbers'] ?? null, $qty['base_quantity'], $index + 1);
+
+            $components = SalesInvoiceRules::isBundleItem($item)
+                ? BundleComponents::forLine($item, $row['components'] ?? null, (string) $qty['base_quantity'], $index + 1)
+                : null;
 
             DeliveryNoteLine::query()->create([
                 'delivery_note_id' => $note->id,
@@ -455,6 +467,7 @@ class DeliveryNoteService
                 'warehouse_id' => $warehouseId,
                 'lot_id' => $lotId,
                 'serial_numbers' => $serialNumbers,
+                'components' => $components,
                 'sort_order' => $index + 1,
                 'quantity' => $qty['quantity'],
                 'base_quantity' => $qty['base_quantity'],
@@ -472,36 +485,20 @@ class DeliveryNoteService
         $warehouseId = (int) ($line->warehouse_id ?? $note->warehouse_id);
 
         if (SalesInvoiceRules::isBundleItem($item)) {
-            $components = BundleItem::query()->where('bundle_item_id', $item->id)->with('childItem')->get();
-            if ($components->isEmpty()) {
-                abort(422, 'Bundle has no components.', ['X-Error-Code' => 'SALES_INVOICE_BUNDLE_EMPTY']);
-            }
+            BundleComponents::assertHasComponents($item);
             // " bundle " in the note lets credit notes find the component cost (SalesCreditNoteService).
             $note_ = 'DN '.$note->delivery_number.' bundle '.$item->item_code;
-            foreach ($components as $component) {
-                $child = $component->childItem;
-                if (! $child instanceof Item || ! $child->track_inventory) {
-                    continue;
-                }
-                if ($child->track_lots) {
-                    abort(422, 'Lot-tracked bundle components cannot be delivered. Explode the bundle first.', [
-                        'X-Error-Code' => 'SALES_INVOICE_BUNDLE_LOT_NOT_SUPPORTED',
-                    ]);
-                }
-                if ($child->track_serials) {
-                    abort(422, 'Bundles with serial-numbered components cannot be delivered. Explode the bundle first.', [
-                        'X-Error-Code' => 'SALES_INVOICE_BUNDLE_SERIAL_NOT_SUPPORTED',
-                    ]);
-                }
+            foreach (BundleComponents::resolve($item, $line->components, (string) $line->base_quantity) as $component) {
                 $this->stockMovementService->post(StockMovementData::forSaleBundleComponent(
-                    itemId: (string) $child->id,
+                    itemId: (string) $component['item']->id,
                     warehouseId: $warehouseId,
-                    quantityDelta: Decimal::neg(Decimal::mul($line->base_quantity, $component->quantity, 6), 6),
+                    quantityDelta: Decimal::neg($component['quantity'], 6),
                     salesInvoiceId: (string) $note->id,
                     notes: $note_,
                     userId: $userId,
+                    lotId: $component['lot_id'],
                     referenceType: DeliveryNote::REFERENCE_TYPE,
-                ));
+                )->withSerials($component['serial_numbers'], 'customer', (string) $note->customer_id));
             }
 
             return;

@@ -12,6 +12,7 @@ use App\Modules\Inventory\Item\Http\Requests\StoreItemRequest;
 use App\Modules\Inventory\Item\Http\Requests\UpdateItemRequest;
 use App\Modules\Inventory\Item\Models\Item;
 use App\Modules\Inventory\Item\Services\ItemService;
+use App\Modules\Inventory\Stock\Support\CostingMethodLock;
 use App\Support\ListPagination;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -128,7 +129,7 @@ class ItemController extends Controller
         $item->load(['itemType', 'category', 'brand', 'unitGroup', 'baseUom']);
 
         return ApiResponse::success(
-            ItemResponseData::fromModel($item)->toArray(),
+            [...ItemResponseData::fromModel($item)->toArray(), 'costing_method_locked' => CostingMethodLock::item($item)],
             'Item fetched successfully.'
         );
     }
@@ -138,7 +139,7 @@ class ItemController extends Controller
         $updated = $this->itemService->update($item, ItemData::fromUpdateRequest($request, $item));
 
         return ApiResponse::success(
-            ItemResponseData::fromModel($updated)->toArray(),
+            [...ItemResponseData::fromModel($updated)->toArray(), 'costing_method_locked' => CostingMethodLock::item($updated)],
             'Item updated successfully.'
         );
     }

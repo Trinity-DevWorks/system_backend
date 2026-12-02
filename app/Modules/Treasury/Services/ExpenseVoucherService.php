@@ -226,19 +226,22 @@ class ExpenseVoucherService
             if (! $account instanceof Account) {
                 abort(422, 'Line '.($index + 1).': choose an active, non-group expense account.', [
                     'X-Error-Code' => 'EXPENSE_VOUCHER_ACCOUNT_INVALID',
+                    'X-Error-Params' => (string) json_encode(['line' => $index + 1]),
                 ]);
             }
             $recognitionId = null;
             if ($spread) {
                 if ($account->type !== AccountType::Asset || ! $account->isPostable()) {
                     abort(422, 'Line '.($index + 1).': a spread line must use an active prepaid asset account.', [
-                        'X-Error-Code' => 'EXPENSE_VOUCHER_ACCOUNT_INVALID',
+                        'X-Error-Code' => 'EXPENSE_VOUCHER_PREPAID_ACCOUNT_INVALID',
+                        'X-Error-Params' => (string) json_encode(['line' => $index + 1]),
                     ]);
                 }
                 $recognition = Account::query()->find((int) ($row['deferral_recognition_account_id'] ?? 0));
                 if (! $recognition instanceof Account) {
                     abort(422, 'Line '.($index + 1).': choose the expense account that will recognise this prepayment.', [
-                        'X-Error-Code' => 'DEFERRAL_ACCOUNT_INVALID',
+                        'X-Error-Code' => 'EXPENSE_VOUCHER_RECOGNITION_ACCOUNT_REQUIRED',
+                        'X-Error-Params' => (string) json_encode(['line' => $index + 1]),
                     ]);
                 }
                 $this->deferralAccounts->assertAccounts(DeferralKind::PrepaidExpense, $account, $recognition, (int) $voucher->currency_id);
@@ -248,7 +251,10 @@ class ExpenseVoucherService
             }
             $amount = PriceMath::normalize($row['amount'] ?? 0);
             if (! Decimal::isPositive($amount)) {
-                abort(422, 'Line '.($index + 1).': enter an amount greater than zero.', ['X-Error-Code' => 'TREASURY_AMOUNT_INVALID']);
+                abort(422, 'Line '.($index + 1).': enter an amount greater than zero.', [
+                    'X-Error-Code' => 'TREASURY_AMOUNT_INVALID',
+                    'X-Error-Params' => (string) json_encode(['line' => $index + 1]),
+                ]);
             }
 
             $vatGroupId = isset($row['vat_group_id']) && $row['vat_group_id'] !== '' ? (int) $row['vat_group_id'] : null;
@@ -287,6 +293,7 @@ class ExpenseVoucherService
         if (($account->type !== AccountType::Expense && ! $isClearing) || ! $account->isPostable()) {
             abort(422, 'Line '.($index + 1).': choose an active, non-group expense account.', [
                 'X-Error-Code' => 'EXPENSE_VOUCHER_ACCOUNT_INVALID',
+                'X-Error-Params' => (string) json_encode(['line' => $index + 1]),
             ]);
         }
     }

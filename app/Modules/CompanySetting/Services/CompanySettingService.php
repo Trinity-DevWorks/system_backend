@@ -8,6 +8,7 @@ use App\Modules\Accounting\Enums\FiscalYearStatus;
 use App\Modules\Accounting\Models\FiscalYear;
 use App\Modules\CompanySetting\DTOs\CompanySettingData;
 use App\Modules\CompanySetting\Models\CompanySetting;
+use App\Modules\Inventory\Stock\Support\CostingMethodLock;
 use App\Support\TenantReferenceCache;
 
 class CompanySettingService
@@ -36,6 +37,8 @@ class CompanySettingService
                 'X-Error-Code' => 'FISCAL_YEAR_START_LOCKED',
             ]);
         }
+
+        CostingMethodLock::assertCompanyCanChange($settings->inventory_costing_method, $data->inventoryCostingMethod);
 
         $settings->update($data->toArray());
         $this->forgetCache();

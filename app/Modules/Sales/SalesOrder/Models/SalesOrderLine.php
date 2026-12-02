@@ -7,6 +7,8 @@ namespace App\Modules\Sales\SalesOrder\Models;
 use App\Modules\Inventory\Item\Models\Item;
 use App\Modules\Inventory\Item\Models\ItemUom;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Attributes\Scope;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use OwenIt\Auditing\Auditable;
@@ -86,6 +88,27 @@ class SalesOrderLine extends Model implements AuditableContract
     public function itemUom(): BelongsTo
     {
         return $this->belongsTo(ItemUom::class);
+    }
+
+    /**
+     * Lines an invoice made from the order can still take: neither invoiced nor delivered (a delivered line is
+     * invoiced from its delivery note).
+     *
+     * @param  Builder<SalesOrderLine>  $query
+     */
+    #[Scope]
+    protected function toInvoice(Builder $query): void
+    {
+        $query->whereColumn('base_quantity', '>', 'invoiced_base_quantity')->whereColumn('base_quantity', '>', 'delivered_base_quantity');
+    }
+
+    /**
+     * @param  Builder<SalesOrderLine>  $query
+     */
+    #[Scope]
+    protected function toDeliver(Builder $query): void
+    {
+        $query->whereColumn('base_quantity', '>', 'delivered_base_quantity');
     }
 
     public function remainingBaseQuantity(): string

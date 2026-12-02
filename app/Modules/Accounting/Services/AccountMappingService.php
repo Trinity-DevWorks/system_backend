@@ -49,6 +49,7 @@ class AccountMappingService
                 if ($account === null || $account->is_group || ! $account->is_active || ! $role->allows($account->type)) {
                     abort(422, "The account for [{$role->value}] must be an active posting account of an allowed type.", [
                         'X-Error-Code' => 'ACCOUNT_MAPPING_INVALID',
+                        'X-Error-Params' => (string) json_encode(['role' => $role->value]),
                     ]);
                 }
 
@@ -74,7 +75,7 @@ class AccountMappingService
 
         $account = $this->resolved[$role->value] ?? null;
         if ($account === null) {
-            abort(422, "No account is mapped for [{$role->value}].", ['X-Error-Code' => 'ACCOUNT_MAPPING_MISSING']);
+            abort(422, "No account is mapped for [{$role->value}].", ['X-Error-Code' => 'ACCOUNT_MAPPING_MISSING', 'X-Error-Params' => (string) json_encode(['role' => $role->value])]);
         }
 
         return $account;

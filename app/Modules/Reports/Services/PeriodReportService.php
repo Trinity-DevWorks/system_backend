@@ -23,6 +23,7 @@ use Illuminate\Support\Facades\DB;
  * Sales and purchases by day, week, or month. Posted and reversed documents
  * count on their document date; a reversal counts again, negative, on the
  * reverse date so a document posted and reversed in one period nets to zero.
+ * Credit notes and net sales are before VAT, like the income statement.
  */
 class PeriodReportService
 {
@@ -227,7 +228,7 @@ class PeriodReportService
         ];
         $bucket['document_count'] += $sign;
         if ($isNote) {
-            $bucket['credit_note_total'] = JournalMath::add($bucket['credit_note_total'], $gross);
+            $bucket['credit_note_total'] = JournalMath::add($bucket['credit_note_total'], JournalMath::sub($gross, $tax));
         } else {
             $bucket['gross'] = JournalMath::add($bucket['gross'], $gross);
             $bucket['tax'] = JournalMath::add($bucket['tax'], $tax);
@@ -263,7 +264,7 @@ class PeriodReportService
             'tax' => $tax,
             'net' => JournalMath::store(JournalMath::sub($gross, $tax)),
             'credit_note_total' => $credits,
-            'net_sales' => JournalMath::store(JournalMath::sub($gross, $credits)),
+            'net_sales' => JournalMath::store(JournalMath::sub(JournalMath::sub($gross, $tax), $credits)),
         ];
     }
 
@@ -293,7 +294,7 @@ class PeriodReportService
             'tax' => $tax,
             'net' => JournalMath::store(JournalMath::sub($gross, $tax)),
             'credit_note_total' => $credits,
-            'net_sales' => JournalMath::store(JournalMath::sub($gross, $credits)),
+            'net_sales' => JournalMath::store(JournalMath::sub(JournalMath::sub($gross, $tax), $credits)),
         ];
     }
 }

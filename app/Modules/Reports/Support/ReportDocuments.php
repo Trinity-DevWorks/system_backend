@@ -82,14 +82,15 @@ final class ReportDocuments
         $rows[] = self::agingCells(['code' => '', 'name' => __('reports.totals'), ...$report['totals']], $symbol);
         foreach ($report['invoices'] ?? [] as $index => $invoice) {
             if ($index === 0) {
-                $rows[] = array_fill(0, 8, '');
-                $rows[] = [__('reports.open_invoices'), '', '', '', '', '', '', ''];
+                $rows[] = array_fill(0, 9, '');
+                $rows[] = [__('reports.open_invoices'), '', '', '', '', '', '', '', ''];
             }
             $rows[] = [
                 (string) ($invoice['number'] ?? ''),
                 TenantDisplayFormat::date((string) ($invoice['invoice_date'] ?? '')) ?: (string) ($invoice['invoice_date'] ?? ''),
                 TenantDisplayFormat::date((string) ($invoice['due_on'] ?? '')) ?: (string) ($invoice['due_on'] ?? ''),
                 __('reports.bucket_'.(string) ($invoice['bucket'] ?? '')),
+                '',
                 '',
                 '',
                 '',
@@ -108,6 +109,7 @@ final class ReportDocuments
                 __('reports.bucket_31_60'),
                 __('reports.bucket_61_90'),
                 __('reports.bucket_90_plus'),
+                __('reports.unused_credit'),
                 __('reports.col_total'),
             ],
             rows: $rows,
@@ -207,6 +209,7 @@ final class ReportDocuments
             self::money($row['31_60'] ?? '0', $symbol),
             self::money($row['61_90'] ?? '0', $symbol),
             self::money($row['90_plus'] ?? '0', $symbol),
+            self::money($row['credits'] ?? '0', $symbol),
             self::money($row['total'] ?? '0', $symbol),
         ];
     }
