@@ -6,7 +6,9 @@ on:
   push:
     branches: [main, master]
   pull_request:
-    branches: [main, master]
+    branches: [main, master, staging]
+  # deploy-staging.yml runs these checks first and only builds the image if they pass.
+  workflow_call:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}

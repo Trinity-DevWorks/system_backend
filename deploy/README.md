@@ -1,7 +1,13 @@
-# Production deployment (Amazon Lightsail, one server)
+# Staging deployment (Amazon Lightsail, one server, images from GitHub Actions)
 
-One Ubuntu server runs the whole stack with Docker Compose. Only **Caddy** is open to the
-internet; it handles HTTPS and routes:
+```
+push to `staging` ─► GitHub Actions: CI (tests) ─► build image ─► ghcr.io (GitHub Container Registry)
+                                                                          │
+server: ./scripts/update.sh ─► backup ─► download images ─► restart ◄────┘
+```
+
+The server never builds: it only runs Docker images. Only **Caddy** is open to the internet;
+it handles HTTPS and routes:
 
 | Path | Goes to |
 |---|---|
@@ -9,73 +15,65 @@ internet; it handles HTTPS and routes:
 | `/app/*` | Reverb websockets (live updates) |
 | everything else | Next.js frontend |
 
-Addresses: main site `https://<DOMAIN>`, tenants `https://<tenant>.<DOMAIN>`.
-Until there is a real domain, `<DOMAIN>` is the server IP on **sslip.io**: static IP
-`13.48.10.20` → `13-48-10-20.sslip.io` (no DNS setup needed).
+Staging server: Lightsail `erp-server` (2 GB, eu-north-1), static IP `13.62.92.57`.
+Addresses: `https://13-62-92-57.sslip.io`, tenants `https://<tenant>.13-62-92-57.sslip.io`
+(sslip.io turns the IP into a hostname; no DNS setup needed).
 
 HTTPS certificates are issued **on demand** per hostname by Let's Encrypt, only after Laravel
 confirms the hostname is the main domain or a registered tenant (`/api/internal/tls-check`).
 The first visit to a new tenant takes a few seconds longer while its certificate is issued.
 
-Files here: `docker-compose.prod.yml`, `Caddyfile`, `scripts/` (setup, env, update, backup).
-
 ---
 
-## 1. Create the server (Lightsail console or CLI, Region eu-north-1)
+## A. GitHub (once)
 
-- Instance: **Ubuntu 24.04**, **4 GB RAM / 2 vCPU** plan, your SSH key pair.
-- **Static IP**: create one and attach it (the sslip.io address is built from it).
-- Networking (firewall): allow **22, 80, 443** only.
-- Snapshots: turn on **automatic daily snapshots**.
+1. **Branch**: create `staging` in both repos (`system_backend`, `system_frontend`).
+2. **Frontend environment**: `system_frontend` → Settings → Environments → New environment
+   `staging` → add **variables** (not secrets):
+   - `STAGING_DOMAIN` = `13-62-92-57.sslip.io`
+   - `REVERB_APP_KEY` = the Reverb key (same value goes into the server `.env`, step C)
+3. **Protect branches** (Settings → Branches): `main` and `staging` — require a pull request
+   and passing CI.
+4. Push to `staging` → Actions tab → "Deploy staging" must finish green in both repos.
+   The images appear under the organization's **Packages**.
 
-## 2. Prepare the server
+## B. Server access to the code and images (once)
 
-```bash
-ssh ubuntu@<STATIC_IP>
-# copy scripts/server-setup.sh up first (scp) or paste it, then:
-sudo bash server-setup.sh
-exit   # log in again so the docker group applies
-```
-
-## 3. Get the code (GitHub deploy keys)
-
-The repos are private. On the server create one read-only key per repo:
+**Deploy folder** (compose, Caddyfile, scripts) comes from the backend repo with a read-only
+deploy key. On the server:
 
 ```bash
 ssh-keygen -t ed25519 -N "" -f ~/.ssh/backend_deploy
-ssh-keygen -t ed25519 -N "" -f ~/.ssh/frontend_deploy
-cat ~/.ssh/backend_deploy.pub ~/.ssh/frontend_deploy.pub
-```
-
-Add each public key in GitHub → repo → Settings → Deploy keys (read-only), then:
-
-```bash
+cat ~/.ssh/backend_deploy.pub     # GitHub: system_backend → Settings → Deploy keys → Add (read-only)
 cat >> ~/.ssh/config <<'EOF'
 Host github-backend
   HostName github.com
   IdentityFile ~/.ssh/backend_deploy
-Host github-frontend
-  HostName github.com
-  IdentityFile ~/.ssh/frontend_deploy
 EOF
-git clone -b <branch> git@github-backend:Trinity-DevWorks/system_backend.git  /opt/erp/backend
-git clone -b <branch> git@github-frontend:Trinity-DevWorks/system_frontend.git /opt/erp/frontend
+git clone -b staging git@github-backend:Trinity-DevWorks/system_backend.git /opt/erp/backend
 chmod +x /opt/erp/backend/deploy/scripts/*.sh
 ```
 
-## 4. Configure and start
+**Images**: private GHCR images need a login. Create a GitHub **classic** personal access
+token with only the `read:packages` scope (GitHub → Settings → Developer settings), then:
+
+```bash
+docker login ghcr.io -u <github-username>    # paste the token as the password
+```
+
+## C. Configure and start
 
 ```bash
 cd /opt/erp/backend/deploy
-./scripts/init-env.sh 13-48-10-20.sslip.io you@example.com   # your static IP, dashes
+./scripts/init-env.sh 13-62-92-57.sslip.io you@example.com <REVERB_APP_KEY>
 cat .env    # save a copy in your password manager (needed to restore backups)
-docker compose -f docker-compose.prod.yml up -d --build      # first build ~10-15 min
-docker compose -f docker-compose.prod.yml ps                 # all "healthy"/"running"
+./scripts/update.sh                       # downloads images, starts everything
+docker compose -f docker-compose.prod.yml ps   # all "healthy"/"running"
 ```
 
 Migrations run automatically when the `app` container starts.
 
-## 5. First data — do NOT run `db:seed`
+## D. First data — do NOT run `db:seed`
 
 `db:seed` creates a super admin `test@example.com` / `password` and a demo tenant. Instead:
 
@@ -88,18 +86,19 @@ $u = App\Models\User::firstOrCreate(["email" => getenv("ADMIN_EMAIL")], ["name" 
 $u->forceFill(["is_super_admin" => true])->save(); echo "super admin ready\n";'
 ```
 
-Open `https://<DOMAIN>`, sign in as that admin, create a tenant with domain
-`<tenant>.<DOMAIN>` (letters, digits and hyphens only — no underscores: certificates
-don't allow them in hostnames). Then open `https://<tenant>.<DOMAIN>`.
+Open `https://13-62-92-57.sslip.io`, sign in as that admin, create a tenant with domain
+`<tenant>.13-62-92-57.sslip.io` (letters, digits, hyphens — no underscores: certificates
+don't allow them). Then open `https://<tenant>.13-62-92-57.sslip.io`.
 
 ## Everyday
 
-| Task | Command (in `/opt/erp/backend/deploy`) |
+| Task | How |
 |---|---|
-| Deploy new code | `./scripts/update.sh` (backs up first) |
+| Ship a change to staging | merge into `staging` → wait for green "Deploy staging" (both repos) → on the server `./scripts/update.sh` |
+| Roll back | `.env`: `IMAGE_TAG=sha-<commit>` → `./scripts/update.sh` (DB changes: restore the pre-update backup) |
 | Logs | `docker compose -f docker-compose.prod.yml logs -f --tail=100 app` |
 | Status | `docker compose -f docker-compose.prod.yml ps` |
-| Backup now | `./scripts/backup.sh` (also nightly 03:30 UTC, kept 14 days) |
+| Backup now | `./scripts/backup.sh` (also nightly 03:30 UTC, kept 14 days; Lightsail snapshot 04:00 UTC) |
 
 ### Restore a backup
 
@@ -110,17 +109,21 @@ docker run --rm -v erp_app_storage:/data -v /opt/erp/backups:/b alpine sh -c 'cd
 docker compose -f docker-compose.prod.yml up -d
 ```
 
-For a full disaster (server gone): create a new instance from the latest Lightsail snapshot.
+Server gone: create a new instance from the latest Lightsail snapshot, attach the static IP.
 
-## Moving to a real domain later
+## Memory (2 GB server)
 
-1. DNS: `A` record for `mysite.com` and `*.mysite.com` → the static IP.
-2. In `.env` set `DOMAIN=mysite.com`, then `docker compose -f docker-compose.prod.yml up -d --build`
-   (the frontend is rebuilt because the domain is baked in at build time).
-3. Update each tenant's domain row to `<tenant>.mysite.com`.
+The whole stack uses about 1–1.4 GB; a 2 GB swap file covers peaks. PHP-FPM allows up to 20
+workers (`docker/php/zz-fpm.conf`) — fine for staging traffic; if `free -h` shows swap in
+constant use, lower `pm.max_children` or move to the 4 GB plan.
 
-## Email (optional, later)
+## Later: production
+
+A second server, its own GitHub environment (`production`) and image tag, built from `main`,
+preferably on a real domain (`A` records for `mysite.com` and `*.mysite.com` → its static IP).
+
+## Email (optional)
 
 Amazon SES SMTP: verify the sender, create SMTP credentials, put `MAIL_MAILER=smtp` and the
-`MAIL_*` values in `.env`, then `up -d`. New SES accounts can only send to verified
-addresses until production access is approved.
+`MAIL_*` values in `.env`, then `docker compose -f docker-compose.prod.yml up -d`. New SES
+accounts can only send to verified addresses until production access is approved.

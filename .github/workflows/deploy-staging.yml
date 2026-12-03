@@ -1,10 +1,15 @@
-# Manual deploy scaffolding — no live host wired yet (Option B).
-# When a staging host exists: add secrets, push images, and SSH/registry steps.
+# Staging: every push to the `staging` branch runs the full CI, then (only if it passes)
+# builds the API image and pushes it to GitHub Container Registry:
+#   ghcr.io/<owner>/system_backend:staging       (what the staging server runs)
+#   ghcr.io/<owner>/system_backend:sha-<commit>   (pin / roll back)
 #
-# Ref: Trinity-DevWorks/Issues#29
-name: Deploy staging (stub)
+# Going live is manual: on the server run /opt/erp/backend/deploy/scripts/update.sh
+# (see deploy/README.md).
+name: Deploy staging
 
 on:
+  push:
+    branches: [staging]
   workflow_dispatch:
 
 concurrency:
@@ -15,9 +20,17 @@ permissions:
   contents: read
 
 jobs:
-  validate-compose:
-    name: Validate Docker Compose
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  image:
+    name: Build and push API image
+    needs: ci
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -25,18 +38,29 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Validate compose file
-        run: docker compose -f docker-compose.yml config
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build API image
-        run: docker compose build app
+      - name: Image name and tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/system_backend
+          tags: |
+            type=raw,value=staging
+            type=sha,prefix=sha-
 
-      # Future (Option C):
-      # - docker login / push to registry
-      # - migrate central DB
-      # - restart app + queue on host
-      # - smoke-test /health
-      - name: Stub note
-        run: |
-          echo "Compose validated and API image built."
-          echo "No remote deploy target configured yet (Option B)."
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

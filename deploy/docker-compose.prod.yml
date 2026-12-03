@@ -1,13 +1,15 @@
-# Production stack for one server (Amazon Lightsail, Ubuntu + Docker).
+# Server stack for one Lightsail server (Ubuntu + Docker). Used for staging now, production later.
 #
 #   cd /opt/erp/backend/deploy
-#   ./scripts/init-env.sh 13-48-10-20.sslip.io you@example.com   # once: writes .env with new secrets
-#   docker compose -f docker-compose.prod.yml up -d --build
+#   ./scripts/init-env.sh <domain> <email> <reverb-app-key>   # once: writes .env with new secrets
+#   docker compose -f docker-compose.prod.yml pull && docker compose -f docker-compose.prod.yml up -d
+#
+# The server does not build anything: GitHub Actions builds the images and pushes them to
+# GitHub Container Registry (ghcr.io); the server downloads them (IMAGE_TAG, default "staging").
 #
 # Only Caddy is reachable from the internet (ports 80/443). It routes:
 #   /backend/*  -> Laravel API (prefix removed)     /app/*  -> Reverb (live updates)
 #   everything else -> Next.js frontend
-# Expects the frontend repo at ../../frontend (server layout: /opt/erp/backend + /opt/erp/frontend).
 # See deploy/README.md.
 
 name: erp
@@ -69,7 +71,7 @@ x-backend-env: &backend-env
   RUN_MIGRATIONS: "false"
 
 x-backend: &backend
-  image: erp-backend:prod
+  image: ${BACKEND_IMAGE:-ghcr.io/trinity-devworks/system_backend}:${IMAGE_TAG:-staging}
   restart: unless-stopped
   logging: *logging
   user: www-data
@@ -147,9 +149,6 @@ services:
 
   app:
     <<: *backend
-    build:
-      context: ..
-      dockerfile: Dockerfile
     # nginx + php-fpm start as root under supervisord (php-fpm workers run as www-data).
     user: root
     environment:
@@ -187,18 +186,9 @@ services:
       start_period: 20s
 
   frontend:
-    build:
-      context: ../../frontend
-      dockerfile: Dockerfile
-      args:
-        # Production: https, no ports. lib/config.js derives https://<tenant>.<DOMAIN>/backend/...
-        NEXT_PUBLIC_CENTRAL_DOMAIN: ${DOMAIN}
-        NEXT_PUBLIC_CENTRAL_API_BASE: https://${DOMAIN}/backend/api
-        NEXT_PUBLIC_REVERB_APP_KEY: ${REVERB_APP_KEY}
-        NEXT_PUBLIC_REVERB_HOST: ${DOMAIN}
-        NEXT_PUBLIC_REVERB_PORT: "443"
-        NEXT_PUBLIC_REVERB_SCHEME: https
-    image: erp-frontend:prod
+    # Built by the frontend repo's GitHub Actions with this server's domain and REVERB_APP_KEY
+    # baked in (GitHub environment "staging" variables) — they must match this .env.
+    image: ${FRONTEND_IMAGE:-ghcr.io/trinity-devworks/system_frontend}:${IMAGE_TAG:-staging}
     restart: unless-stopped
     logging: *logging
     healthcheck:
