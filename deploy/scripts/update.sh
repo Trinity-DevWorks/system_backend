@@ -12,6 +12,11 @@
 set -euo pipefail
 
 ROOT=/opt/erp
+
+# One update at a time: the backend and frontend pipelines can both finish within seconds.
+# The second run waits here, then pulls again (cheap: images already downloaded).
+exec 9>"$ROOT/.update.lock"
+flock 9
 cd "$ROOT/backend/deploy"
 COMPOSE="docker compose -f docker-compose.prod.yml"
 
