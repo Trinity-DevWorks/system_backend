@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Deploy the latest images built by GitHub Actions:
-#   1. backup   2. refresh the deploy folder (compose, Caddyfile, scripts) from git
-#   3. download new images   4. restart what changed
+#   1. database backup   2. refresh the deploy folder (compose, Caddyfile, scripts) from git
+#   3. download new images   4. restart what changed and WAIT until every service is healthy
+# If a service does not become healthy, this exits with an error (the GitHub deploy turns red)
+# and prints that service's last log lines.
 # Migrations run automatically when the "app" container starts (RUN_MIGRATIONS=true),
 # before queue/scheduler/reverb start.
 #
@@ -20,9 +22,9 @@ flock 9
 cd "$ROOT/backend/deploy"
 COMPOSE="docker compose -f docker-compose.prod.yml"
 
-echo "== Backup before update"
+echo "== Database backup before update"
 if $COMPOSE ps --status running postgres | grep -q postgres; then
-  ./scripts/backup.sh
+  ./scripts/backup.sh pre-deploy
 else
   echo "(database not running yet — skipping backup)"
 fi
@@ -33,8 +35,16 @@ git -C "$ROOT/backend" pull --ff-only
 echo "== Download images"
 $COMPOSE pull
 
-echo "== Restart"
-$COMPOSE up -d --remove-orphans
+echo "== Restart and wait for health checks (up to 7 min: migrations run first)"
+if ! $COMPOSE up -d --remove-orphans --wait --wait-timeout 420; then
+  echo "!! Deploy FAILED: not every service became healthy"
+  $COMPOSE ps
+  for s in app queue scheduler reverb frontend caddy; do
+    echo "---- last logs: $s"
+    $COMPOSE logs --no-color --tail=40 "$s" || true
+  done
+  exit 1
+fi
 
 echo "== Clean old images"
 docker image prune -f >/dev/null
