@@ -1,0 +1,53 @@
+# Caddy: HTTPS for the main domain and every tenant subdomain, and routing to the containers.
+#
+# Certificates are "on demand": the first visit to a hostname gets a Let's Encrypt certificate,
+# but only after Laravel confirms the hostname is the main domain or a registered tenant
+# (GET /api/internal/tls-check). Unknown subdomains get no certificate.
+
+{
+	email {$ACME_EMAIL}
+	on_demand_tls {
+		ask http://app:8000/api/internal/tls-check
+	}
+}
+
+https:// {
+	tls {
+		on_demand
+	}
+
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# Internal-only endpoints are never reachable from the internet.
+	@internal path /backend/api/internal/*
+	respond @internal 404
+
+	# Laravel API: /backend/... -> app:8000/... (prefix removed, then told to Laravel).
+	handle_path /backend/* {
+		reverse_proxy app:8000 {
+			header_up X-Forwarded-Prefix /backend
+		}
+	}
+
+	# Reverb websockets (browser connects to wss://<host>/app/<key>).
+	handle /app/* {
+		reverse_proxy reverb:8080
+	}
+
+	# Everything else: the Next.js frontend.
+	handle {
+		reverse_proxy frontend:3000
+	}
+}
+
+# Plain http -> https.
+http:// {
+	redir https://{host}{uri} permanent
+}
