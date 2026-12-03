@@ -6,18 +6,15 @@ namespace App\Services\Central;
 
 use App\Enums\BillingCycle;
 use App\Models\Central\Plan;
-use App\Models\Module;
 use App\Models\Tenant;
 use App\Services\ModuleEntitlementService;
 use App\Support\ListPagination;
 use App\Support\TenantReferenceCache;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Pagination\LengthAwarePaginator;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Validation\ValidationException;
 
 /**
- * Subscription plans: CRUD, plus pushing a plan's modules to every tenant on it.
+ * Subscription plans (limits + base price): CRUD. Modules are chosen per tenant, not per plan.
  */
 final class PlanService
 {
@@ -50,7 +47,6 @@ final class PlanService
     public function paginateForTable(?string $search, int $perPage): LengthAwarePaginator
     {
         $query = Plan::query()
-            ->with('modules')
             ->withCount('tenants')
             ->orderBy('sort_order')
             ->orderBy('name');
@@ -64,12 +60,7 @@ final class PlanService
      */
     public function create(array $data): Plan
     {
-        $plan = $this->transaction(function () use ($data): Plan {
-            $plan = Plan::query()->create($this->attributes($data));
-            $plan->modules()->sync($this->normalizeModules($data['modules'] ?? []));
-
-            return $plan;
-        });
+        $plan = Plan::query()->create($this->attributes($data));
 
         self::forgetListCache();
         CentralOverviewService::forget();
@@ -78,27 +69,17 @@ final class PlanService
     }
 
     /**
-     * Changing the modules re-syncs every tenant on the plan; changing limits clears their cached limits.
+     * Changing limits clears the cached limits of every tenant on the plan.
      *
      * @param  array<string, mixed>  $data  validated UpdatePlanRequest
      */
     public function update(Plan $plan, array $data): Plan
     {
-        $before = $plan->load('modules')->moduleCodes();
-        $after = $this->normalizeModules($data['modules'] ?? $before);
+        $plan->update($this->attributes($data));
 
-        $this->transaction(function () use ($plan, $data, $after): void {
-            $plan->update($this->attributes($data));
-            $plan->modules()->sync($after);
-        });
-
-        $plan->load('modules');
-        Tenant::query()->where('plan_id', $plan->id)->each(function (Tenant $tenant) use ($plan, $before, $after): void {
-            if ($before !== $after) {
-                $this->subscriptions->syncModulesFromPlan($tenant, $plan);
-            }
-            $this->subscriptions->forgetLimitsCache($tenant);
-        });
+        Tenant::query()->where('plan_id', $plan->id)->each(
+            fn (Tenant $tenant) => $this->subscriptions->forgetLimitsCache($tenant)
+        );
 
         self::forgetListCache();
         CentralOverviewService::forget();
@@ -118,40 +99,27 @@ final class PlanService
     }
 
     /**
-     * Syncs the module catalog, seeds the "Unlimited" plan (every module, no limits) when no plan
-     * exists, keeps the "Unlimited" plan on every module (so a module added later, like Reports,
-     * reaches its tenants), and puts every tenant without a plan on it. Safe to run repeatedly.
+     * Syncs the module catalog, seeds the "Unlimited" plan (no limits) when no plan exists, and puts
+     * every tenant without a plan on it. Safe to run repeatedly.
      */
     public function ensureDefaultPlan(): Plan
     {
         $this->modules->syncCatalog();
 
-        $unlimited = Plan::query()->where('name', Plan::DEFAULT_PLAN_NAME)->first();
-        if ($unlimited !== null) {
-            $all = Module::query()->orderBy('code')->pluck('code')->map(fn ($c): string => (string) $c)->all();
-            if ($unlimited->load('modules')->moduleCodes() !== $all) {
-                $unlimited->modules()->sync($all);
-                $unlimited->load('modules');
-                Tenant::query()->where('plan_id', $unlimited->id)->each(
-                    fn (Tenant $tenant) => $this->subscriptions->syncModulesFromPlan($tenant, $unlimited)
-                );
-                self::forgetListCache();
-            }
-        }
-
-        $plan = $unlimited ?? Plan::query()->orderBy('sort_order')->orderBy('id')->first();
+        $plan = Plan::query()->where('name', Plan::DEFAULT_PLAN_NAME)->first()
+            ?? Plan::query()->orderBy('sort_order')->orderBy('id')->first();
 
         if ($plan === null) {
             $plan = Plan::query()->create([
                 'name' => Plan::DEFAULT_PLAN_NAME,
-                'description' => 'Every module, no limits.',
+                'description' => 'No limits.',
                 'price' => 0,
                 'currency' => 'USD',
                 'billing_cycle' => BillingCycle::Monthly,
+                'email_enabled' => true,
                 'is_active' => true,
                 'sort_order' => 0,
             ]);
-            $plan->modules()->sync(Module::query()->pluck('code')->all());
             self::forgetListCache();
         }
 
@@ -160,32 +128,6 @@ final class PlanService
         );
 
         return $plan;
-    }
-
-    /**
-     * Known codes only, `core` always included (same rule as tenant module sync).
-     *
-     * @param  array<int, mixed>  $codes
-     * @return list<string>
-     */
-    public function normalizeModules(array $codes): array
-    {
-        $requested = array_values(array_unique(array_map('strval', $codes)));
-        $known = Module::query()->pluck('code')->map(fn ($c): string => (string) $c)->all();
-
-        $unknown = array_values(array_diff($requested, $known));
-        if ($unknown !== []) {
-            throw ValidationException::withMessages([
-                'modules' => ['Unknown module code(s): '.implode(', ', $unknown)],
-            ]);
-        }
-
-        if (! in_array('core', $requested, true)) {
-            $requested[] = 'core';
-        }
-        sort($requested);
-
-        return $requested;
     }
 
     /**
@@ -204,6 +146,8 @@ final class PlanService
             'max_branches' => $data['max_branches'] ?? null,
             'max_warehouses' => $data['max_warehouses'] ?? null,
             'max_storage_mb' => $data['max_storage_mb'] ?? null,
+            'email_enabled' => (bool) ($data['email_enabled'] ?? true),
+            'max_emails_per_month' => $data['max_emails_per_month'] ?? null,
             'is_active' => $data['is_active'],
             'sort_order' => $data['sort_order'] ?? 0,
         ];
@@ -211,11 +155,6 @@ final class PlanService
 
     private function fresh(Plan $plan): Plan
     {
-        return $plan->refresh()->load('modules')->loadCount('tenants');
-    }
-
-    private function transaction(callable $callback): mixed
-    {
-        return DB::connection(config('tenancy.database.central_connection'))->transaction($callback);
+        return $plan->refresh()->loadCount('tenants');
     }
 }

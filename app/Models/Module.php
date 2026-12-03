@@ -18,6 +18,9 @@ class Module extends Model
         'description',
         'is_core',
         'sort_order',
+        'monthly_price',
+        'yearly_price',
+        'currency',
     ];
 
     /**
@@ -28,7 +31,15 @@ class Module extends Model
         return [
             'is_core' => 'boolean',
             'sort_order' => 'integer',
+            'monthly_price' => 'decimal:2',
+            'yearly_price' => 'decimal:2',
         ];
+    }
+
+    /** Price for one billing period (`monthly` / `yearly`). */
+    public function priceFor(string $billingCycle): string
+    {
+        return (string) ($billingCycle === 'yearly' ? $this->yearly_price : $this->monthly_price);
     }
 
     public function tenants(): BelongsToMany

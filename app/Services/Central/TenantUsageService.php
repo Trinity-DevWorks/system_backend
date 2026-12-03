@@ -59,6 +59,7 @@ final class TenantUsageService
                 'storage_bytes' => (int) Attachment::query()->sum('file_size'),
                 'sales_invoices_month' => DB::table('sales_invoices')->where('created_at', '>=', $monthStart)->count(),
                 'purchase_invoices_month' => DB::table('purchase_invoices')->where('created_at', '>=', $monthStart)->count(),
+                'emails_month' => DB::table('document_emails')->where('created_at', '>=', $monthStart)->where('status', '!=', 'failed')->count(),
                 'last_activity_at' => $last,
             ];
         });

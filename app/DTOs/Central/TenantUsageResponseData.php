@@ -89,6 +89,7 @@ readonly class TenantUsageResponseData
             'storage_mb' => (int) ceil($s->storage_bytes / self::BYTES_PER_MB),
             'sales_invoices_month' => $s->sales_invoices_month,
             'purchase_invoices_month' => $s->purchase_invoices_month,
+            'emails_per_month' => $s->emails_month,
             'last_activity_at' => $s->last_activity_at?->toIso8601String(),
             'computed_at' => $s->computed_at->toIso8601String(),
         ];

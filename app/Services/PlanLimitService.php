@@ -10,6 +10,7 @@ use App\Models\Central\Plan;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Modules\Branch\Models\Branch;
+use App\Modules\DocumentEmail\Models\DocumentEmail;
 use App\Modules\Warehouse\Models\Warehouse;
 use App\Support\TenantReferenceCache;
 use Illuminate\Http\Exceptions\HttpResponseException;
@@ -19,7 +20,8 @@ use Illuminate\Support\Facades\Cache;
  * Enforces the current tenant's plan limits (runs inside tenancy). Null limits are unlimited;
  * a tenant without a plan is unlimited too.
  *
- * Counted: active users, branches, warehouses, and the bytes of non-deleted attachments.
+ * Counted: active users, branches, warehouses, the bytes of non-deleted attachments, and the document
+ * emails of the calendar month (failed ones do not count).
  */
 final class PlanLimitService
 {
@@ -27,16 +29,18 @@ final class PlanLimitService
 
     public const ERROR_CODE = 'PLAN_LIMIT_REACHED';
 
+    public const EMAIL_DISABLED_CODE = 'PLAN_EMAIL_DISABLED';
+
     private const BYTES_PER_MB = 1048576;
 
     /**
-     * @return array{plan: array{id: int, name: string, price: string, currency: string, billing_cycle: string}|null, limits: array<string, int|null>, subscription_starts_at: string|null, subscription_ends_at: string|null, trial_ends_at: string|null}
+     * @return array{plan: array{id: int, name: string, price: string, currency: string, billing_cycle: string}|null, limits: array<string, int|null>, email_enabled: bool, subscription_starts_at: string|null, subscription_ends_at: string|null, trial_ends_at: string|null}
      */
     public function current(): array
     {
         $tenantId = (string) tenant('id');
 
-        /** @var array{plan: array{id: int, name: string, price: string, currency: string, billing_cycle: string}|null, limits: array<string, int|null>, subscription_starts_at: string|null, subscription_ends_at: string|null, trial_ends_at: string|null} */
+        /** @var array{plan: array{id: int, name: string, price: string, currency: string, billing_cycle: string}|null, limits: array<string, int|null>, email_enabled: bool, subscription_starts_at: string|null, subscription_ends_at: string|null, trial_ends_at: string|null} */
         return Cache::remember(
             TenantReferenceCache::scopedForTenant($tenantId, self::CACHE_KEY),
             TenantReferenceCache::ttlSeconds(),
@@ -56,6 +60,8 @@ final class PlanLimitService
                         Plan::LIMITS,
                         array_map(fn (string $key): ?int => $plan?->limit($key), Plan::LIMITS)
                     ),
+                    // No plan = no limits, email included.
+                    'email_enabled' => $plan instanceof Plan ? (bool) $plan->email_enabled : true,
                     'subscription_starts_at' => $tenant?->subscription_starts_at?->toDateString(),
                     'subscription_ends_at' => $tenant?->subscription_ends_at?->toDateString(),
                     'trial_ends_at' => $tenant?->trial_ends_at?->toDateString(),
@@ -76,6 +82,7 @@ final class PlanLimitService
             'branches' => $this->used('branches'),
             'warehouses' => $this->used('warehouses'),
             'storage_mb' => (int) ceil($this->storageBytes() / self::BYTES_PER_MB),
+            'emails_per_month' => $this->used('emails_per_month'),
         ];
     }
 
@@ -111,12 +118,38 @@ final class PlanLimitService
         }
     }
 
+    /**
+     * Throws 422 PLAN_EMAIL_DISABLED when the plan does not include email, or PLAN_LIMIT_REACHED when
+     * this month's emails are used up.
+     */
+    public function assertCanSendEmail(): void
+    {
+        $current = $this->current();
+        if (! ($current['email_enabled'] ?? true)) {
+            throw new HttpResponseException(ApiResponse::error(
+                'Your plan does not include sending emails.',
+                422,
+                null,
+                [],
+                null,
+                null,
+                self::EMAIL_DISABLED_CODE,
+            ));
+        }
+
+        $this->assertCanAdd('emails_per_month');
+    }
+
     private function used(string $limit): int
     {
         return match ($limit) {
             'users' => User::query()->where('is_active', true)->count(),
             'branches' => Branch::query()->count(),
             'warehouses' => Warehouse::query()->count(),
+            'emails_per_month' => DocumentEmail::query()
+                ->where('created_at', '>=', now()->startOfMonth())
+                ->where('status', '!=', DocumentEmail::STATUS_FAILED)
+                ->count(),
             default => 0,
         };
     }
@@ -132,6 +165,7 @@ final class PlanLimitService
             'users' => "Your plan allows up to {$max} active users.",
             'branches' => "Your plan allows up to {$max} branches.",
             'warehouses' => "Your plan allows up to {$max} warehouses.",
+            'emails_per_month' => "Your plan allows up to {$max} emails a month.",
             default => "Your plan allows up to {$max} MB of file storage.",
         };
 

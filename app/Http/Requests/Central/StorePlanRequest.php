@@ -46,8 +46,8 @@ class StorePlanRequest extends FormRequest
             'max_storage_mb' => ['nullable', 'integer', 'min:0'],
             'is_active' => ['required', 'boolean'],
             'sort_order' => ['nullable', 'integer', 'min:0'],
-            'modules' => ['required', 'array'],
-            'modules.*' => ['string'],
+            'email_enabled' => ['required', 'boolean'],
+            'max_emails_per_month' => ['nullable', 'integer', 'min:0'],
         ];
     }
 

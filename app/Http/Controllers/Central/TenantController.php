@@ -16,6 +16,7 @@ use App\Http\Responses\ApiResponse;
 use App\Models\Central\Plan;
 use App\Models\Tenant;
 use App\Services\Central\TenantAdminService;
+use App\Services\Central\TenantPriceService;
 use App\Services\Central\TenantProvisioningService;
 use App\Services\Central\TenantSubscriptionService;
 use App\Support\ListPagination;
@@ -29,6 +30,7 @@ class TenantController extends Controller
         private readonly TenantProvisioningService $provisioning,
         private readonly TenantAdminService $tenants,
         private readonly TenantSubscriptionService $subscriptions,
+        private readonly TenantPriceService $prices,
     ) {}
 
     public function lookupByName(string $name): JsonResponse
@@ -92,11 +94,14 @@ class TenantController extends Controller
         $model = $this->tenants->find($tenant);
 
         return ApiResponse::success(
-            TenantResponseData::fromModel(
-                $model,
-                $this->tenants->modules($model),
-                $this->tenants->owner($model)
-            )->toArray(),
+            [
+                ...TenantResponseData::fromModel(
+                    $model,
+                    $this->tenants->modules($model),
+                    $this->tenants->owner($model)
+                )->toArray(),
+                'price_summary' => $this->prices->summary($model),
+            ],
             'Tenant fetched successfully.'
         );
     }
@@ -129,7 +134,7 @@ class TenantController extends Controller
     }
 
     /**
-     * Change plan and / or subscription dates; the tenant's modules follow the plan.
+     * Change plan and / or subscription dates. Modules are not touched (chosen per tenant).
      */
     public function updateSubscription(UpdateTenantSubscriptionRequest $request, string $tenant): JsonResponse
     {

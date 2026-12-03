@@ -20,6 +20,7 @@ use Stancl\Tenancy\Database\Concerns\CentralConnection;
  * @property int $storage_bytes
  * @property int $sales_invoices_month
  * @property int $purchase_invoices_month
+ * @property int $emails_month
  * @property Carbon|null $last_activity_at
  * @property Carbon $computed_at
  */
@@ -32,6 +33,7 @@ use Stancl\Tenancy\Database\Concerns\CentralConnection;
     'storage_bytes',
     'sales_invoices_month',
     'purchase_invoices_month',
+    'emails_month',
     'last_activity_at',
     'computed_at',
 ])]
@@ -62,6 +64,7 @@ class TenantUsageSnapshot extends Model
             'storage_bytes' => 'integer',
             'sales_invoices_month' => 'integer',
             'purchase_invoices_month' => 'integer',
+            'emails_month' => 'integer',
             'last_activity_at' => 'datetime',
             'computed_at' => 'datetime',
         ];

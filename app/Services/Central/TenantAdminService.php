@@ -122,13 +122,16 @@ final class TenantAdminService
     }
 
     /**
-     * @param  list<string>  $codes
+     * Replace the tenant's modules and switched-off pages (audited as `modules_updated`).
+     *
+     * @param  array<int|string, mixed>  $selection  codes, or `[{code, disabled_resources}]`
      * @return list<string>
      */
-    public function syncModules(Tenant $tenant, array $codes): array
+    public function syncModules(Tenant $tenant, array $selection): array
     {
-        $before = $this->modules->codesForTenant((string) $tenant->id);
-        $after = $this->modules->syncTenantModules($tenant, $codes);
+        $before = $this->modules->selectionForTenant((string) $tenant->id);
+        $this->modules->syncTenantModules($tenant, $selection);
+        $after = $this->modules->selectionForTenant((string) $tenant->id);
 
         if ($before !== $after) {
             $this->auditWriter->write(
@@ -142,7 +145,7 @@ final class TenantAdminService
 
         CentralOverviewService::forget();
 
-        return $after;
+        return array_keys($after);
     }
 
     /**

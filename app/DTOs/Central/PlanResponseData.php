@@ -10,7 +10,6 @@ use Illuminate\Support\Collection;
 readonly class PlanResponseData
 {
     /**
-     * @param  list<string>|null  $modules
      * @param  array<string, int|null>  $limits
      */
     public function __construct(
@@ -21,7 +20,7 @@ readonly class PlanResponseData
         public string $currency,
         public string $billingCycle,
         public array $limits,
-        public ?array $modules,
+        public bool $emailEnabled,
         public bool $isActive,
         public int $sortOrder,
         public ?int $tenantsCount,
@@ -41,7 +40,7 @@ readonly class PlanResponseData
             currency: (string) $plan->currency,
             billingCycle: $plan->billing_cycle->value,
             limits: array_combine(Plan::LIMITS, array_map(fn (string $key): ?int => $plan->limit($key), Plan::LIMITS)),
-            modules: $plan->relationLoaded('modules') ? $plan->moduleCodes() : null,
+            emailEnabled: (bool) $plan->email_enabled,
             isActive: (bool) $plan->is_active,
             sortOrder: (int) $plan->sort_order,
             tenantsCount: $tenantsCount !== null ? (int) $tenantsCount : null,
@@ -75,7 +74,8 @@ readonly class PlanResponseData
             'max_branches' => $this->limits['branches'],
             'max_warehouses' => $this->limits['warehouses'],
             'max_storage_mb' => $this->limits['storage_mb'],
-            'modules' => $this->modules,
+            'email_enabled' => $this->emailEnabled,
+            'max_emails_per_month' => $this->limits['emails_per_month'],
             'is_active' => $this->isActive,
             'sort_order' => $this->sortOrder,
             'tenants_count' => $this->tenantsCount,

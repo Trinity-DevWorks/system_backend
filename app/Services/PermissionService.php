@@ -20,6 +20,7 @@ class PermissionService
 
     public function __construct(
         private readonly BranchContextService $branchContext,
+        private readonly ModuleEntitlementService $modules,
     ) {}
 
     public function userHas(string $resourceKey, string $action, User $user): bool
@@ -98,11 +99,30 @@ class PermissionService
 
         $cacheKey = $this->permissionMatrixCacheKey($user, $branchId, $roleId);
 
-        return Cache::remember(
+        $matrix = Cache::remember(
             TenantReferenceCache::scoped($cacheKey),
             (int) config('cache.rbac_matrix_ttl_seconds', 600),
             fn (): array => $this->loadPermissionMatrix($roleId)
         );
+
+        return $this->withoutUnavailablePages($matrix);
+    }
+
+    /**
+     * Drops the pages the tenant does not have (module not chosen, or page switched off). The role's
+     * saved permissions stay, so switching a page back on gives them back.
+     *
+     * @param  array<string, array<string, bool>>  $matrix
+     * @return array<string, array<string, bool>>
+     */
+    private function withoutUnavailablePages(array $matrix): array
+    {
+        $tenantId = tenant('id');
+        if ($tenantId === null) {
+            return $matrix;
+        }
+
+        return array_diff_key($matrix, $this->modules->unavailableResourcesForTenant((string) $tenantId));
     }
 
     /**

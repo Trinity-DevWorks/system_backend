@@ -87,6 +87,8 @@ foreach (config('tenancy.central_domains') as $domain) {
                 ->middleware('check.central.permission:tenants,delete');
             Route::get('/tenants/{tenant}/modules', [TenantModuleController::class, 'show'])
                 ->middleware('check.central.permission:tenant_modules,view');
+            Route::put('/tenants/{tenant}/modules', [TenantModuleController::class, 'update'])
+                ->middleware('check.central.permission:tenant_modules,edit');
             Route::put('/tenants/{tenant}/subscription', [TenantController::class, 'updateSubscription'])
                 ->middleware('check.central.permission:tenants,edit');
             Route::get('/tenants/{tenant}/users', [TenantUserController::class, 'index'])
@@ -100,6 +102,9 @@ foreach (config('tenancy.central_domains') as $domain) {
 
             Route::get('/modules', [ModuleController::class, 'index'])
                 ->middleware('check.central.permission:modules,view');
+            Route::put('/modules/{module}', [ModuleController::class, 'update'])
+                ->where('module', '[a-z_]+')
+                ->middleware('check.central.permission:modules,edit');
 
             Route::get('/plans', [PlanController::class, 'index'])
                 ->middleware('check.central.permission:plans,view');

@@ -24,6 +24,8 @@ return new class extends Migration
             $table->unsignedBigInteger('storage_bytes')->default(0);
             $table->unsignedInteger('sales_invoices_month')->default(0);
             $table->unsignedInteger('purchase_invoices_month')->default(0);
+            // Document emails sent (or queued) this calendar month (plan limit: emails per month).
+            $table->unsignedInteger('emails_month')->default(0);
             $table->timestamp('last_activity_at')->nullable();
             $table->timestamp('computed_at');
         });

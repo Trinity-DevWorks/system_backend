@@ -25,6 +25,7 @@ final class TenantProvisioningService
 
     public function __construct(
         private readonly TenantSubscriptionService $subscriptions,
+        private readonly TenantAdminService $tenants,
     ) {}
 
     public static function isValidSlug(string $slug): bool
@@ -38,7 +39,7 @@ final class TenantProvisioningService
     /**
      * `subscription_ends_at` defaults to one billing period after the start; `null` explicitly = no end.
      *
-     * @param  array{name: string, domain: string, email: string, password: string, plan_id: int, subscription_starts_at?: string|null, subscription_ends_at?: string|null, trial_ends_at?: string|null}  $data
+     * @param  array{name: string, domain: string, email: string, password: string, plan_id: int, modules?: list<array{code: string, disabled_resources?: list<string>|null}>, subscription_starts_at?: string|null, subscription_ends_at?: string|null, trial_ends_at?: string|null}  $data
      * @return array{tenant: Tenant, owner: array{id: string, name: string, email: string}}
      */
     public function provision(array $data): array
@@ -112,6 +113,8 @@ final class TenantProvisioningService
         $trialEndsAt = isset($data['trial_ends_at']) ? Carbon::parse($data['trial_ends_at']) : null;
 
         $this->subscriptions->assign($tenant, $plan, $startsAt, $endsAt, $trialEndsAt);
+        // Modules and pages are chosen per tenant (the plan only sets limits).
+        $this->tenants->syncModules($tenant, $data['modules'] ?? ['core']);
 
         return [
             'tenant' => $tenant->refresh()->load(['domains', 'modules', 'plan']),

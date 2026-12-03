@@ -14,6 +14,9 @@ return new class extends Migration
             $table->id();
             $table->string('tenant_id');
             $table->string('module_code');
+            // Pages (RBAC resources) of this module switched off for the tenant. Empty = every page,
+            // so pages added to the app later are on by default.
+            $table->json('disabled_resources')->nullable();
             $table->timestamps();
 
             $table->unique(['tenant_id', 'module_code']);

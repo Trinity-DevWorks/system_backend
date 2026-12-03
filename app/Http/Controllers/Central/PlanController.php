@@ -56,7 +56,7 @@ class PlanController extends Controller
     public function show(Plan $plan): JsonResponse
     {
         return ApiResponse::success(
-            PlanResponseData::fromModel($plan->load('modules')->loadCount('tenants'))->toArray(),
+            PlanResponseData::fromModel($plan->loadCount('tenants'))->toArray(),
             'Plan fetched successfully.'
         );
     }

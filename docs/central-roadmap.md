@@ -20,6 +20,7 @@ When one is built, move it to "Done" with the date.
 
 ## Done
 
+- 2026-12-03 — Modules per tenant, plans = limits only (Basic / Pro / Pro+): choose modules and the pages inside each per tenant (warnings + "Add missing pages" when a page uses a switched-off page), price = plan + per-module prices, plans add email on/off + emails per month.
 - 2026-12-01 — System health email alerts (checked every 5 minutes; email to chosen central users and extra addresses when a check turns red, reminder while it stays red, note when fixed; test button).
 - 2026-12-01 — Announcements (banner inside tenants in English / Arabic, 4 types, all / plans / chosen tenants, all users or owners and admins, start / end, optional link, closable or not, drafts; "What's new" list in the tenant header; seen / opened / closed stats per tenant; optional email copy when it goes live).
 - 2026-12-01 — Maintenance mode (all or chosen tenants, message in English / Arabic, optional start with warning banner and optional end).

@@ -8,7 +8,8 @@ use Illuminate\Support\Facades\Schema;
 
 /**
  * Subscription plans (central): price and limits (null = unlimited). Runs before the tenants
- * migration because each tenant points at its plan; the plan's modules are in plan_modules.
+ * migration because each tenant points at its plan. Plans only set limits; each tenant chooses
+ * its own modules and pages (tenant_modules), priced per module (modules.monthly_price / yearly_price).
  */
 return new class extends Migration
 {
@@ -25,6 +26,9 @@ return new class extends Migration
             $table->unsignedInteger('max_branches')->nullable();
             $table->unsignedInteger('max_warehouses')->nullable();
             $table->unsignedInteger('max_storage_mb')->nullable();
+            // Document emails: allowed at all, and how many per calendar month (null = unlimited).
+            $table->boolean('email_enabled')->default(true);
+            $table->unsignedInteger('max_emails_per_month')->nullable();
             $table->boolean('is_active')->default(true);
             $table->unsignedInteger('sort_order')->default(0);
             $table->timestamps();

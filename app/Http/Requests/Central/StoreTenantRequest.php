@@ -35,6 +35,7 @@ class StoreTenantRequest extends FormRequest
             'email' => ['required', 'email', 'max:255'],
             'password' => ['required', 'string', 'confirmed', Password::defaults()],
             ...TenantSubscriptionRules::rules(),
+            ...TenantModuleSelectionRules::rules(),
         ];
     }
 }

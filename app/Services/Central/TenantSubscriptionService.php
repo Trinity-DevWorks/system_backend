@@ -35,7 +35,7 @@ final class TenantSubscriptionService
             'trial_ends_at' => $trialEndsAt?->toDateString(),
         ]);
 
-        $this->syncModulesFromPlan($tenant, $plan);
+        // Plans only set limits: the tenant's modules stay as they are.
         $this->forgetLimitsCache($tenant);
         CentralOverviewService::forget();
 
@@ -48,14 +48,6 @@ final class TenantSubscriptionService
     public function defaultEnd(Plan $plan, Carbon $startsAt): Carbon
     {
         return $plan->billing_cycle->periodEnd($startsAt);
-    }
-
-    /**
-     * Makes the tenant's modules equal to its plan's (audited as `modules_updated` when they change).
-     */
-    public function syncModulesFromPlan(Tenant $tenant, Plan $plan): void
-    {
-        $this->tenants->syncModules($tenant, $plan->loadMissing('modules')->moduleCodes());
     }
 
     public function forgetLimitsCache(Tenant $tenant): void
