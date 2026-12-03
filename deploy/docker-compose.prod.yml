@@ -1,0 +1,216 @@
+# Production stack for one server (Amazon Lightsail, Ubuntu + Docker).
+#
+#   cd /opt/erp/backend/deploy
+#   ./scripts/init-env.sh 13-48-10-20.sslip.io you@example.com   # once: writes .env with new secrets
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# Only Caddy is reachable from the internet (ports 80/443). It routes:
+#   /backend/*  -> Laravel API (prefix removed)     /app/*  -> Reverb (live updates)
+#   everything else -> Next.js frontend
+# Expects the frontend repo at ../../frontend (server layout: /opt/erp/backend + /opt/erp/frontend).
+# See deploy/README.md.
+
+name: erp
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+x-backend-env: &backend-env
+  APP_NAME: ERP
+  APP_ENV: production
+  APP_DEBUG: "false"
+  APP_URL: https://${DOMAIN:?Run scripts/init-env.sh first}
+  APP_KEY: ${APP_KEY:?}
+  CENTRAL_DOMAIN: ${DOMAIN}
+  # Only https://<DOMAIN> and https://<tenant>.<DOMAIN> may call the API / connect to Reverb.
+  CORS_ROOT_DOMAIN: ${DOMAIN}
+  # Caddy's address range (the fixed Docker network below): its X-Forwarded-* headers are trusted.
+  TRUSTED_PROXIES: 172.30.0.0/24
+  # Links in emails (password reset): https, default port.
+  FRONTEND_SCHEME: https
+  FRONTEND_PORT: "443"
+  SANCTUM_STATEFUL_DOMAINS: ${DOMAIN}
+  SESSION_SECURE_COOKIE: "true"
+  DB_CONNECTION: pgsql
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  DB_DATABASE: erp_central
+  DB_USERNAME: erp
+  DB_PASSWORD: ${DB_PASSWORD:?}
+  DB_SCHEMA: public
+  CACHE_STORE: redis
+  QUEUE_CONNECTION: redis
+  SESSION_DRIVER: redis
+  REDIS_CLIENT: phpredis
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  LOG_CHANNEL: stderr
+  LOG_LEVEL: warning
+  BROADCAST_CONNECTION: reverb
+  REVERB_APP_ID: ${REVERB_APP_ID:?}
+  REVERB_APP_KEY: ${REVERB_APP_KEY:?}
+  REVERB_APP_SECRET: ${REVERB_APP_SECRET:?}
+  # The API talks to Reverb inside the Docker network.
+  REVERB_HOST: reverb
+  REVERB_PORT: "8080"
+  REVERB_SCHEME: http
+  REVERB_SERVER_HOST: 0.0.0.0
+  REVERB_SERVER_PORT: "8080"
+  # Email: "log" until Amazon SES is set up (then MAIL_MAILER=smtp + MAIL_* in .env).
+  MAIL_MAILER: ${MAIL_MAILER:-log}
+  MAIL_HOST: ${MAIL_HOST:-}
+  MAIL_PORT: ${MAIL_PORT:-}
+  MAIL_USERNAME: ${MAIL_USERNAME:-}
+  MAIL_PASSWORD: ${MAIL_PASSWORD:-}
+  MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS:-}
+  RUN_MIGRATIONS: "false"
+
+x-backend: &backend
+  image: erp-backend:prod
+  restart: unless-stopped
+  logging: *logging
+  user: www-data
+  environment:
+    <<: *backend-env
+  volumes:
+    - app_storage:/var/www/html/storage/app
+  depends_on: &after-app
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+    app:
+      condition: service_healthy
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      ACME_EMAIL: ${ACME_EMAIL:?}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      default:
+        # The frontend server looks tenants up at https://<DOMAIN>/backend/api; this alias
+        # sends that straight to Caddy inside Docker instead of out to the public IP.
+        aliases:
+          - ${DOMAIN}
+    depends_on:
+      app:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      POSTGRES_DB: erp_central
+      POSTGRES_USER: erp
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U erp -d erp_central"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    logging: *logging
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  app:
+    <<: *backend
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    # nginx + php-fpm start as root under supervisord (php-fpm workers run as www-data).
+    user: root
+    environment:
+      <<: *backend-env
+      RUN_MIGRATIONS: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 90s
+
+  queue:
+    <<: *backend
+    command: ["php", "artisan", "queue:work", "--sleep=1", "--tries=3", "--timeout=90", "--max-time=3600"]
+    stop_grace_period: 100s
+
+  scheduler:
+    <<: *backend
+    command: ["php", "artisan", "schedule:work"]
+
+  reverb:
+    <<: *backend
+    command: ["php", "artisan", "reverb:start", "--host=0.0.0.0", "--port=8080"]
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@fsockopen('127.0.0.1', 8080) ? 0 : 1);"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  frontend:
+    build:
+      context: ../../frontend
+      dockerfile: Dockerfile
+      args:
+        # Production: https, no ports. lib/config.js derives https://<tenant>.<DOMAIN>/backend/...
+        NEXT_PUBLIC_CENTRAL_DOMAIN: ${DOMAIN}
+        NEXT_PUBLIC_CENTRAL_API_BASE: https://${DOMAIN}/backend/api
+        NEXT_PUBLIC_REVERB_APP_KEY: ${REVERB_APP_KEY}
+        NEXT_PUBLIC_REVERB_HOST: ${DOMAIN}
+        NEXT_PUBLIC_REVERB_PORT: "443"
+        NEXT_PUBLIC_REVERB_SCHEME: https
+    image: erp-frontend:prod
+    restart: unless-stopped
+    logging: *logging
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/',{redirect:'manual'}).then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+volumes:
+  postgres_data:
+  redis_data:
+  app_storage:
+  caddy_data:
+  caddy_config:

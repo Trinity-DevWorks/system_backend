@@ -44,6 +44,18 @@ return Application::configure(basePath: dirname(__DIR__))
         $schedule->command('prices:apply-scheduled')->dailyAt('00:20')->withoutOverlapping();
     })
     ->withMiddleware(function (Middleware $middleware): void {
+        // Behind Caddy (production): trust its X-Forwarded-* headers so Laravel sees the
+        // visitor's real IP (per-user login throttling), https, and the /backend prefix.
+        // Which proxy addresses are trusted comes from config/trustedproxy.php (TRUSTED_PROXIES);
+        // empty = none, so local development is unchanged.
+        $middleware->trustProxies(
+            headers: Request::HEADER_X_FORWARDED_FOR
+                | Request::HEADER_X_FORWARDED_HOST
+                | Request::HEADER_X_FORWARDED_PORT
+                | Request::HEADER_X_FORWARDED_PROTO
+                | Request::HEADER_X_FORWARDED_PREFIX,
+        );
+
         $middleware->append(HandleCors::class);
         // Omit statefulApi(): it applies session + CSRF to /api for SANCTUM_STATEFUL_DOMAINS.
         // This app uses Bearer tokens from createToken(), not cookie session auth — enable

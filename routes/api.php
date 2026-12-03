@@ -9,9 +9,24 @@ use App\Http\Controllers\Central\TenantModuleController;
 use App\Http\Responses\ApiResponse;
 use App\Modules\Rbac\Http\Controllers\ForgotPasswordController;
 use App\Modules\Rbac\Http\Controllers\ResetPasswordController;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/health', fn () => ApiResponse::success(['status' => 'ok'], 'OK'))->middleware('api');
+
+// Caddy "on-demand TLS" asks this before getting an HTTPS certificate for a hostname:
+// 200 only for a central domain or a registered tenant domain, so random subdomains
+// can't make the server request certificates. Caddy calls it inside the Docker network
+// (http://app:8000/api/internal/tls-check?domain=...); the proxy never routes it publicly.
+Route::get('/internal/tls-check', function (Request $request) {
+    $domain = strtolower(trim((string) $request->query('domain', '')));
+    $allowed = $domain !== '' && (
+        in_array($domain, array_map('strtolower', config('tenancy.central_domains')), true)
+        || config('tenancy.domain_model')::query()->where('domain', $domain)->exists()
+    );
+
+    return response('', $allowed ? 200 : 404);
+});
 
 foreach (config('tenancy.central_domains') as $domain) {
     Route::domain($domain)->middleware('api')->group(function () {
