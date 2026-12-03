@@ -1,9 +1,10 @@
 # Staging deployment (Amazon Lightsail, one server, images from GitHub Actions)
 
 ```
-push to `staging` ─► GitHub Actions: CI (tests) ─► build image ─► ghcr.io (GitHub Container Registry)
-                                                                          │
-server: ./scripts/update.sh ─► backup ─► download images ─► restart ◄────┘
+merge into `staging` ─► GitHub Actions: CI (tests) ─► build image ─► ghcr.io (GitHub Container Registry)
+                                                         │
+                                  deploy job: SSH ─► server: deploy-hook.sh ─► update.sh
+                                                     (backup ─► download images ─► restart)
 ```
 
 The server never builds: it only runs Docker images. Only **Caddy** is open to the internet;
@@ -32,8 +33,8 @@ The first visit to a new tenant takes a few seconds longer while its certificate
    `staging` → add **variables** (not secrets):
    - `STAGING_DOMAIN` = `13-62-92-57.sslip.io`
    - `REVERB_APP_KEY` = the Reverb key (same value goes into the server `.env`, step C)
-3. **Protect branches** (Settings → Branches): `main` and `staging` — require a pull request
-   and passing CI.
+3. **Protect branches** (Settings → Rules → Rulesets): `main` and `staging` — require a pull
+   request and passing CI.
 4. Push to `staging` → Actions tab → "Deploy staging" must finish green in both repos.
    The images appear under the organization's **Packages**.
 
@@ -48,7 +49,9 @@ cat ~/.ssh/backend_deploy.pub     # GitHub: system_backend → Settings → Depl
 cat >> ~/.ssh/config <<'EOF'
 Host github-backend
   HostName github.com
+  User git
   IdentityFile ~/.ssh/backend_deploy
+  IdentitiesOnly yes
 EOF
 git clone -b staging git@github-backend:Trinity-DevWorks/system_backend.git /opt/erp/backend
 chmod +x /opt/erp/backend/deploy/scripts/*.sh
@@ -60,6 +63,26 @@ token with only the `read:packages` scope (GitHub → Settings → Developer set
 ```bash
 docker login ghcr.io -u <github-username>    # paste the token as the password
 ```
+
+## B2. Automatic deploys (once)
+
+After each image is pushed, the `deploy` job SSHes into the server with its **own** key. On the
+server that key is locked to `deploy-hook.sh` (forced command + `restrict`): it cannot open a
+shell, run other commands or forward ports. Two pipelines finishing together are queued
+(a lock in `update.sh` makes the second one wait for the first).
+
+1. On your PC: `ssh-keygen -t ed25519 -N "" -C github-deploy -f github_deploy`
+2. On the server, append to `~/.ssh/authorized_keys` (one line):
+   `command="bash /opt/erp/backend/deploy/scripts/deploy-hook.sh",restrict <contents of github_deploy.pub>`
+3. Server host key: `ssh-keyscan -t ed25519 13.62.92.57` (check its fingerprint against
+   `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server).
+4. In **both** repos → Settings → Environments → `staging`:
+   - variable `STAGING_HOST` = `13.62.92.57`
+   - secret `STAGING_SSH_KEY` = contents of `github_deploy` (private key)
+   - secret `STAGING_SSH_KNOWN_HOSTS` = the `ssh-keyscan` line
+5. Delete the local `github_deploy` files. Revoke: remove the line from `authorized_keys`.
+
+Log of every automatic deploy: `/opt/erp/deploy.log` (also shown in the Actions run).
 
 ## C. Configure and start
 
@@ -75,27 +98,37 @@ Migrations run automatically when the `app` container starts.
 
 ## D. First data — do NOT run `db:seed`
 
-`db:seed` creates a super admin `test@example.com` / `password` and a demo tenant. Instead:
+`db:seed` creates a super admin `test@example.com` / `password` and a demo tenant fixed to
+`tenant.localhost`. Instead (each script asks its questions; passwords are never shown or logged):
 
 ```bash
 docker compose -f docker-compose.prod.yml exec app php artisan db:seed --class=ModuleSeeder --force
-
-read -rp "Admin email: " ADMIN_EMAIL; read -rsp "Admin password: " ADMIN_PASSWORD; echo
-docker compose -f docker-compose.prod.yml exec -T -e ADMIN_EMAIL -e ADMIN_PASSWORD app php artisan tinker --execute='
-$u = App\Models\User::firstOrCreate(["email" => getenv("ADMIN_EMAIL")], ["name" => "Admin", "password" => getenv("ADMIN_PASSWORD"), "is_active" => true]);
-$u->forceFill(["is_super_admin" => true])->save(); echo "super admin ready\n";'
+./scripts/create-admin.sh     # platform super admin (central API)
+./scripts/create-tenant.sh    # a company: name, subdomain, owner email + password
 ```
 
-Open `https://13-62-92-57.sslip.io`, sign in as that admin, create a tenant with domain
-`<tenant>.13-62-92-57.sslip.io` (letters, digits, hyphens — no underscores: certificates
-don't allow them). Then open `https://<tenant>.13-62-92-57.sslip.io`.
+The company opens at `https://<subdomain>.13-62-92-57.sslip.io` (subdomain: letters, digits,
+hyphens — no underscores: certificates don't allow them). Its owner signs in there.
+
+### Start over (staging only)
+
+```bash
+./scripts/reset-staging.sh    # type RESET: backup, drop every company, rebuild empty DB, clear Redis
+./scripts/create-admin.sh
+./scripts/create-tenant.sh
+```
+
+It refuses to run unless `.env` has `DEPLOY_ENV=staging`. Never change things inside a running
+container (e.g. `composer require`): containers are replaced on every update. Code and packages
+change through Git → GitHub Actions → new image.
 
 ## Everyday
 
 | Task | How |
 |---|---|
-| Ship a change to staging | merge into `staging` → wait for green "Deploy staging" (both repos) → on the server `./scripts/update.sh` |
-| Roll back | `.env`: `IMAGE_TAG=sha-<commit>` → `./scripts/update.sh` (DB changes: restore the pre-update backup) |
+| Ship a change to staging | merge a PR into `staging` → "Deploy staging" tests, builds and deploys by itself |
+| Deploy again without a change | Actions → Deploy staging → Run workflow (or on the server `./scripts/update.sh`) |
+| Roll back | `.env`: `IMAGE_TAG=sha-<commit>` → `./scripts/update.sh` (DB changes: restore the pre-update backup). Set it back to `staging` afterwards, or automatic deploys keep running the pinned version |
 | Logs | `docker compose -f docker-compose.prod.yml logs -f --tail=100 app` |
 | Status | `docker compose -f docker-compose.prod.yml ps` |
 | Backup now | `./scripts/backup.sh` (also nightly 03:30 UTC, kept 14 days; Lightsail snapshot 04:00 UTC) |

@@ -44,6 +44,9 @@ REVERB_APP_SECRET=$(rand 32)
 # set a commit tag (sha-xxxxxxx) to pin or roll back.
 IMAGE_TAG=staging
 
+# staging | production. Destructive tools (reset-staging.sh) refuse to run on production.
+DEPLOY_ENV=staging
+
 # Email (Amazon SES SMTP) — fill in later, then: docker compose -f docker-compose.prod.yml up -d
 MAIL_MAILER=log
 MAIL_HOST=

@@ -7,20 +7,16 @@ namespace App\Http\Controllers\Central;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Central\StoreTenantRequest;
 use App\Http\Responses\ApiResponse;
-use App\Jobs\BootstrapTenantRbac;
 use App\Models\Tenant;
-use App\Models\User;
-use App\Services\ModuleEntitlementService;
+use App\Services\TenantProvisioner;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Validation\ValidationException;
-use Stancl\Tenancy\Database\Models\Domain;
+use RuntimeException;
 
 class TenantController extends Controller
 {
-    /** Subdomains that cannot be tenant workspace ids (central app + common hosts). */
-    private const RESERVED_TENANT_SLUGS = ['app', 'www', 'api', 'admin', 'mail', 'ftp', 'cdn', 'static'];
+    private const RESERVED_TENANT_SLUGS = TenantProvisioner::RESERVED_TENANT_SLUGS;
 
-    public function __construct(private readonly ModuleEntitlementService $modules) {}
+    public function __construct(private readonly TenantProvisioner $provisioner) {}
 
     public function lookupByName(string $name): JsonResponse
     {
@@ -72,82 +68,21 @@ class TenantController extends Controller
         /** @var array{name: string, domain: string, email: string, password: string} $validated */
         $validated = $request->validated();
 
-        $domain = strtolower(trim($validated['domain']));
-        $tenantId = $this->tenantIdFromHost($domain);
-
-        if ($tenantId === '') {
-            throw ValidationException::withMessages([
-                'domain' => ['Could not derive a tenant id from this domain (use e.g. tenant.localhost).'],
-            ]);
-        }
-
-        if (! preg_match('/^[a-z0-9][a-z0-9_-]*$/', $tenantId) || strlen($tenantId) > 63) {
-            throw ValidationException::withMessages([
-                'domain' => ['Subdomain must start with a letter or digit, then letters, digits, underscores, or hyphens (max 63 chars).'],
-            ]);
-        }
-
-        if (Tenant::query()->whereKey($tenantId)->exists()) {
-            throw ValidationException::withMessages([
-                'domain' => ['A tenant with this subdomain already exists.'],
-            ]);
-        }
-
-        if (Domain::query()->where('domain', $domain)->exists()) {
-            throw ValidationException::withMessages([
-                'domain' => ['This domain is already registered.'],
-            ]);
-        }
-
-        $tenant = Tenant::create([
-            'id' => $tenantId,
-            'name' => $validated['name'],
-        ]);
-
-        $tenant->domains()->create([
-            'domain' => $domain,
-        ]);
-
-        $ownerUserId = null;
-
-        $tenant->run(function () use ($validated, &$ownerUserId): void {
-            $user = User::query()->create([
-                'name' => "{$validated['name']}_owner",
-                'email' => $validated['email'],
-                'password' => $validated['password'],
-                'is_active' => true,
-            ]);
-            $ownerUserId = $user->id;
-        });
-
-        if ($ownerUserId === null) {
+        try {
+            $result = $this->provisioner->create(
+                $validated['name'],
+                $validated['domain'],
+                $validated['email'],
+                $validated['password'],
+            );
+        } catch (RuntimeException $e) {
             return ApiResponse::error('Failed to create tenant owner user.', 500, null, [], null, null, 'TENANT_OWNER_CREATE_FAILED');
         }
 
-        BootstrapTenantRbac::dispatchSync($tenant, $ownerUserId);
-        $this->modules->assignDefaults($tenant);
-
         return ApiResponse::created([
-            'tenant' => $tenant->load('domains'),
-            'modules' => $this->modules->codesForTenant($tenant->id),
-            'owner' => [
-                'name' => "{$validated['name']}_owner",
-                'email' => $validated['email'],
-            ],
+            'tenant' => $result['tenant']->load('domains'),
+            'modules' => $result['modules'],
+            'owner' => $result['owner'],
         ], 'Tenant created successfully.');
-    }
-
-    /**
-     * First DNS label of the host is the tenant id / PostgreSQL schema name (same as legacy backend).
-     */
-    private function tenantIdFromHost(string $host): string
-    {
-        if ($host === '') {
-            return '';
-        }
-
-        $first = strstr($host, '.', true);
-
-        return $first !== false ? $first : $host;
     }
 }

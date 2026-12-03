@@ -24,6 +24,8 @@ x-backend-env: &backend-env
   APP_NAME: ERP
   APP_ENV: production
   APP_DEBUG: "false"
+  # staging | production. Destructive tools (staging:reset) only run on staging.
+  DEPLOY_ENV: ${DEPLOY_ENV:-production}
   APP_URL: https://${DOMAIN:?Run scripts/init-env.sh first}
   APP_KEY: ${APP_KEY:?}
   CENTRAL_DOMAIN: ${DOMAIN}
