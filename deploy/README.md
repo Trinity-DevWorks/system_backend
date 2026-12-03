@@ -121,7 +121,7 @@ Migrations run automatically when the `app` container starts.
 ```bash
 docker compose -f docker-compose.prod.yml exec app php artisan db:seed --class=ModuleSeeder --force
 ./scripts/create-admin.sh     # platform super admin (central API)
-./scripts/create-tenant.sh    # a company: name, subdomain, owner email + password
+./scripts/create-tenant.sh    # a company: name, subdomain, owner email + password, all modules? (Y)
 ```
 
 The company opens at `https://<subdomain>.13-62-92-57.sslip.io` (subdomain: letters, digits,

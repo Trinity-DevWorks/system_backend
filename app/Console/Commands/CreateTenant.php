@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
+use App\Services\ModuleEntitlementService;
 use App\Services\TenantProvisioner;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Validator;
@@ -14,6 +15,10 @@ use Illuminate\Validation\ValidationException;
  * Creates a company (tenant) from the terminal, the same way the central API does.
  *
  *   php artisan tenants:create "Demo Company" demo owner@example.com
+ *   php artisan tenants:create "Demo Company" demo owner@example.com --all-modules
+ *
+ * The owner gets the Owner role (full access). Modules: the defaults (config modules.default_on_create),
+ * or every module with --all-modules (like the local TenantSeeder, without its demo data).
  *
  * The address becomes <subdomain>.<main domain> (first CENTRAL_DOMAIN). The owner password is
  * asked for, or read from TENANT_OWNER_PASSWORD (deploy/scripts/create-tenant.sh) so it never
@@ -24,11 +29,12 @@ final class CreateTenant extends Command
     protected $signature = 'tenants:create
         {name : Company name}
         {subdomain : Address label, e.g. "demo" for demo.<main domain> (letters, digits, hyphens)}
-        {email : Owner login email}';
+        {email : Owner login email}
+        {--all-modules : Turn on every module instead of only the default ones}';
 
     protected $description = 'Create a company (tenant) with its owner account';
 
-    public function handle(TenantProvisioner $provisioner): int
+    public function handle(TenantProvisioner $provisioner, ModuleEntitlementService $modules): int
     {
         $subdomain = strtolower(trim((string) $this->argument('subdomain')));
         $centralDomain = (string) (config('tenancy.central_domains')[0] ?? '');
@@ -83,9 +89,16 @@ final class CreateTenant extends Command
             return self::FAILURE;
         }
 
+        $moduleCodes = $result['modules'];
+        if ($this->option('all-modules')) {
+            $modules->grantAll($result['tenant']);
+            $moduleCodes = $modules->codesForTenant((string) $result['tenant']->id);
+        }
+
         $this->info("Company created: {$result['tenant']->name}");
         $this->line("  Address: https://{$domain}");
-        $this->line("  Owner:   {$result['owner']['email']}");
+        $this->line("  Owner:   {$result['owner']['email']} (role Owner, full access)");
+        $this->line('  Modules: '.implode(', ', $moduleCodes));
 
         return self::SUCCESS;
     }
