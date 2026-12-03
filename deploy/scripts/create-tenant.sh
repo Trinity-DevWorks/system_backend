@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Creates a company (tenant) and its owner account. Asks for everything; the password never
-# appears on the command line, in shell history or in logs.
+# Creates a company (tenant) and its owner account (role Owner, full access), with every module
+# turned on or only the default ones. Asks for everything; the password never appears on the
+# command line, in shell history or in logs. The company starts empty (no demo data).
 #
 #   ./scripts/create-tenant.sh
 #
@@ -21,6 +22,13 @@ if [ "$TENANT_OWNER_PASSWORD" != "$TENANT_OWNER_PASSWORD2" ]; then
   exit 1
 fi
 
+read -rp "Turn on ALL modules? [Y/n]: " ALL_MODULES
+EXTRA=()
+case "${ALL_MODULES:-Y}" in
+  [Nn]*) ;;
+  *) EXTRA=(--all-modules) ;;
+esac
+
 export TENANT_OWNER_PASSWORD
 docker compose -f docker-compose.prod.yml exec -T -e TENANT_OWNER_PASSWORD app \
-  php artisan tenants:create "$TENANT_NAME" "$TENANT_SUBDOMAIN" "$TENANT_EMAIL"
+  php artisan tenants:create "$TENANT_NAME" "$TENANT_SUBDOMAIN" "$TENANT_EMAIL" "${EXTRA[@]}"

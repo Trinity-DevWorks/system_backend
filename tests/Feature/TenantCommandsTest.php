@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Models\Module;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Services\ModuleEntitlementService;
@@ -57,6 +58,29 @@ final class TenantCommandsTest extends TestCase
         $owner = $tenant->run(fn () => User::query()->where('email', 'owner@cmd.test')->first());
         $this->assertNotNull($owner);
         $this->assertTrue($tenant->run(fn () => Hash::check('Str0ng-Passw0rd!x', $owner->password)));
+    }
+
+    public function test_all_modules_option_turns_on_every_module_and_owner_gets_owner_role(): void
+    {
+        putenv('TENANT_OWNER_PASSWORD=Str0ng-Passw0rd!x');
+
+        $this->artisan('tenants:create', [
+            'name' => 'Command Test', 'subdomain' => self::TENANT_ID, 'email' => 'owner@cmd.test', '--all-modules' => true,
+        ])->assertSuccessful();
+
+        $all = Module::query()->pluck('code')->sort()->values()->all();
+        $this->assertGreaterThan(1, count($all));
+        $granted = collect(app(ModuleEntitlementService::class)->codesForTenant(self::TENANT_ID))->sort()->values()->all();
+        $this->assertSame($all, $granted);
+
+        $tenant = Tenant::query()->findOrFail(self::TENANT_ID);
+        $ownerHasOwnerRole = $tenant->run(function (): bool {
+            $owner = User::query()->where('email', 'owner@cmd.test')->firstOrFail();
+            $ownerRoleId = DB::table('roles')->where('name', 'Owner')->value('id');
+
+            return $owner->branches()->wherePivot('role_id', $ownerRoleId)->exists();
+        });
+        $this->assertTrue($ownerHasOwnerRole);
     }
 
     public function test_rejects_underscores_reserved_names_and_weak_passwords(): void
