@@ -94,3 +94,52 @@ jobs:
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
               -o ServerAliveInterval=30 ubuntu@"$HOST" deploy
+
+  # Email after every run, like the old binbot project, but:
+  # - "succeeded" is sent only when the server confirmed every service healthy (update.sh --wait)
+  # - a failure in any stage (tests, image build, deploy) is reported, naming that stage
+  # Settings: repo Settings -> Secrets and variables -> Actions (see system_backend deploy/README.md).
+  # No MAIL_TO variable = no email. A mail problem never turns the run red.
+  notify:
+    name: Email result
+    needs: [ci, image, deploy]
+    if: ${{ always() && !cancelled() && vars.MAIL_TO != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Work out the result
+        id: result
+        env:
+          CI: ${{ needs.ci.result }}
+          IMAGE: ${{ needs.image.result }}
+          DEPLOY: ${{ needs.deploy.result }}
+        run: |
+          if [ "$DEPLOY" = success ]; then
+            echo "icon=✅" >> "$GITHUB_OUTPUT"; echo "status=succeeded" >> "$GITHUB_OUTPUT"
+            echo "detail=The new version is live on staging and every service passed its health check." >> "$GITHUB_OUTPUT"
+          else
+            if [ "$CI" != success ]; then stage="Tests (CI)"
+            elif [ "$IMAGE" != success ]; then stage="Image build"
+            else stage="Deploy to server (the old version keeps running, or a service is unhealthy)"; fi
+            echo "icon=❌" >> "$GITHUB_OUTPUT"; echo "status=FAILED" >> "$GITHUB_OUTPUT"
+            echo "detail=Failed at: $stage" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Send email
+        continue-on-error: true
+        uses: dawidd6/action-send-mail@27bf7a883db6de205849f760badd38a1a3ce0dd0 # v24
+        with:
+          server_address: ${{ vars.SMTP_SERVER }}
+          server_port: ${{ vars.SMTP_PORT }}
+          secure: ${{ vars.SMTP_PORT == '465' }}
+          username: ${{ vars.SMTP_USERNAME }}
+          password: ${{ secrets.SMTP_PASSWORD }}
+          from: Staging deploy <${{ vars.SMTP_USERNAME }}>
+          to: ${{ vars.MAIL_TO }}
+          subject: "${{ steps.result.outputs.icon }} Staging deploy ${{ steps.result.outputs.status }} • ${{ github.event.repository.name }}"
+          html_body: |
+            <h3>${{ steps.result.outputs.icon }} Staging deploy ${{ steps.result.outputs.status }}</h3>
+            <p>${{ steps.result.outputs.detail }}</p>
+            <p><b>Repo:</b> ${{ github.repository }}<br>
+            <b>Commit:</b> <code>${{ github.sha }}</code> by ${{ github.actor }}<br>
+            <b>Site:</b> <a href="https://13-62-92-57.sslip.io">13-62-92-57.sslip.io</a></p>
+            <p><a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">Open the run log</a></p>

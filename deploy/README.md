@@ -84,6 +84,23 @@ shell, run other commands or forward ports. Two pipelines finishing together are
 
 Log of every automatic deploy: `/opt/erp/deploy.log` (also shown in the Actions run).
 
+### Email after every deploy
+
+Each "Deploy staging" run ends with one email: **succeeded** (only after the server confirmed
+every service healthy) or **FAILED** with the stage that broke (tests, image build, deploy).
+With Gmail (needs 2-step verification; create an **app password** at
+myaccount.google.com/apppasswords), in **both** repos:
+
+```powershell
+gh variable set SMTP_SERVER   --repo Trinity-DevWorks/system_backend --body smtp.gmail.com
+gh variable set SMTP_PORT     --repo Trinity-DevWorks/system_backend --body 465
+gh variable set SMTP_USERNAME --repo Trinity-DevWorks/system_backend --body you@gmail.com
+gh variable set MAIL_TO       --repo Trinity-DevWorks/system_backend --body "you@gmail.com,friend@example.com"
+gh secret   set SMTP_PASSWORD --repo Trinity-DevWorks/system_backend   # paste the app password when asked
+```
+
+(repeat with `system_frontend`). No `MAIL_TO` = no email. A mail error never fails the deploy.
+
 ## C. Configure and start
 
 ```bash
