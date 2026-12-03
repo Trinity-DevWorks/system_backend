@@ -184,6 +184,6 @@ class JournalLineRules
 
     private function fail(string $message, string $code, int $index): never
     {
-        abort(422, 'Line '.($index + 1).': '.$message, ['X-Error-Code' => $code]);
+        abort(422, 'Line '.($index + 1).': '.$message, ['X-Error-Code' => $code, 'X-Error-Params' => (string) json_encode(['line' => $index + 1])]);
     }
 }

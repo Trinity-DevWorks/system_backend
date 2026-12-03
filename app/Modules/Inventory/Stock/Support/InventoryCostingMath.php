@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace App\Modules\Inventory\Stock\Support;
 
+use App\Modules\Accounting\Support\JournalMath;
 use App\Support\Decimal;
 
 /**
- * Exact (bcmath) inventory math. Values (money) are kept at 4 decimals, quantities at 6,
+ * Exact (bcmath) inventory math. Values (money) are rounded to the company's decimals, the same as the journal, so
+ * stock always adds up to the Inventory account (they are stored at 4 decimals). Quantities are kept at 6,
  * and unit costs at 6 so items costed per gram or per piece keep their precision.
  * Results are rounded half-up, never truncated.
  */
@@ -21,7 +23,7 @@ final class InventoryCostingMath
 
     public static function money(mixed $value): string
     {
-        return Decimal::round($value, self::MONEY_SCALE);
+        return bcadd(Decimal::round($value, JournalMath::scale()), '0', self::MONEY_SCALE);
     }
 
     public static function qty(mixed $value): string
@@ -62,7 +64,7 @@ final class InventoryCostingMath
     }
 
     /**
-     * Half-up money value at the storage scale (4). Use unitCost() for the cost of one unit.
+     * Half-up money value. Use unitCost() for the cost of one unit.
      */
     public static function moneyRound(mixed $value): string
     {
@@ -96,6 +98,24 @@ final class InventoryCostingMath
         $raw = Decimal::div(Decimal::mul(self::moneyRound($remainingValue), $sliceQty, Decimal::WORK_SCALE), $remainingQty, Decimal::WORK_SCALE);
 
         return self::moneyRound($raw);
+    }
+
+    /**
+     * Value of the next `$qty` units out of `$totalQty` units worth `$total`, when `$before` of them were already
+     * taken. The slices always add up to the total, however they are cut.
+     */
+    public static function runningSlice(string $total, string $totalQty, string $before, string $qty): string
+    {
+        if (bccomp($totalQty, '0', self::QTY_SCALE) <= 0) {
+            return self::money(0);
+        }
+        $upTo = static function (string $taken) use ($total, $totalQty): string {
+            return bccomp($taken, $totalQty, self::QTY_SCALE) >= 0
+                ? self::money($total)
+                : self::money(Decimal::div(Decimal::mul($total, $taken, Decimal::WORK_SCALE), $totalQty, Decimal::WORK_SCALE));
+        };
+
+        return bcsub($upTo(bcadd($before, $qty, self::QTY_SCALE)), $upTo($before), self::MONEY_SCALE);
     }
 
     /**

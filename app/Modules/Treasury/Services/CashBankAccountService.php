@@ -101,6 +101,7 @@ class CashBankAccountService
         if (Decimal::cmp($amount, $available) > 0) {
             abort(422, 'Not enough money in this cash account. Available: '.Decimal::round($available, 2).'.', [
                 'X-Error-Code' => 'TREASURY_INSUFFICIENT_BALANCE',
+                'X-Error-Params' => (string) json_encode(['available' => Decimal::round($available, 2)]),
             ]);
         }
     }

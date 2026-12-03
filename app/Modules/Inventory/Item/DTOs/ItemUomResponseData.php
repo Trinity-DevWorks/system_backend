@@ -4,6 +4,7 @@ namespace App\Modules\Inventory\Item\DTOs;
 
 use App\Modules\Inventory\Item\Models\ItemUom;
 use App\Modules\Inventory\UnitOfMeasurement\Models\UnitOfMeasurement;
+use App\Support\CostVisibility;
 use Illuminate\Support\Collection;
 
 readonly class ItemUomResponseData
@@ -19,7 +20,7 @@ readonly class ItemUomResponseData
             'conversion_factor' => (string) $row->conversion_factor,
             'barcode' => $row->barcode,
             'selling_price' => $row->selling_price !== null ? (string) $row->selling_price : null,
-            'cost_price' => $row->cost_price !== null ? (string) $row->cost_price : null,
+            'cost_price' => CostVisibility::show($row->cost_price),
             'is_base' => (bool) $row->is_base,
             'is_default_sale' => (bool) $row->is_default_sale,
             'is_default_purchase' => (bool) $row->is_default_purchase,

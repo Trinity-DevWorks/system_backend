@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace App\Modules\Inventory\Stock\DTOs;
 
 use App\Modules\Inventory\Stock\Enums\StockMovementType;
-use App\Modules\Inventory\Stock\Models\BundleExplosion;
 use App\Modules\Inventory\Stock\Models\OpeningStock;
 use App\Modules\Inventory\Stock\Models\Production;
 use App\Modules\Inventory\Stock\Models\StockAdjustment;
@@ -72,6 +71,7 @@ readonly class StockMovementData
         ?string $userId,
         ?string $unitCost = null,
         ?int $lotId = null,
+        ?string $valueDelta = null,
     ): self {
         return new self(
             itemId: $itemId,
@@ -85,6 +85,7 @@ readonly class StockMovementData
             userId: $userId,
             unitCost: self::normalizeUnitCost($unitCost),
             lotId: $lotId,
+            valueDelta: self::normalizeValueDelta($valueDelta),
         );
     }
 
@@ -199,30 +200,6 @@ readonly class StockMovementData
             unitCost: self::normalizeUnitCost($unitCost),
             lotId: $lotId,
             valueDelta: self::normalizeValueDelta($valueDelta),
-        );
-    }
-
-    public static function forBundleSale(
-        string $itemId,
-        int $warehouseId,
-        string $quantityDelta,
-        ?string $notes,
-        ?string $userId,
-        ?int $lotId = null,
-        ?string $bundleExplosionId = null,
-    ): self {
-        return new self(
-            itemId: $itemId,
-            warehouseId: $warehouseId,
-            quantityDelta: self::formatDelta($quantityDelta),
-            type: StockMovementType::BundleSale,
-            referenceType: $bundleExplosionId !== null ? BundleExplosion::REFERENCE_TYPE : null,
-            referenceId: $bundleExplosionId,
-            itemUomId: null,
-            notes: self::normalizeNotes($notes),
-            userId: $userId,
-            unitCost: null,
-            lotId: $lotId,
         );
     }
 

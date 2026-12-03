@@ -7,6 +7,7 @@ namespace App\Modules\Notification\Services;
 use App\Models\User;
 use App\Modules\Accounting\FixedAsset\Models\DepreciationRun;
 use App\Modules\Branch\Models\Branch;
+use App\Modules\CompanySetting\Support\TenantDisplayFormat;
 use App\Modules\Deferral\Models\DeferralSchedule;
 use App\Modules\Deferral\Models\DeferralScheduleLine;
 use App\Modules\DocumentEmail\Models\DocumentEmail;
@@ -425,7 +426,7 @@ class DomainNotificationPublisher
             [
                 'params' => [
                     'month' => $month,
-                    'total' => (string) $run->total,
+                    'total' => TenantDisplayFormat::money($run->total),
                 ],
                 'mail_lines' => [
                     'Depreciation for :month was posted.',

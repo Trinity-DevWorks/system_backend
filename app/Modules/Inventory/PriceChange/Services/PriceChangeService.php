@@ -376,15 +376,15 @@ final class PriceChangeService
             $uomId = isset($line['item_uom_id']) ? (int) $line['item_uom_id'] : 0;
             $label = 'Line '.($index + 1);
             if ($field === null || $itemId === '' || $uomId <= 0) {
-                abort(422, $label.': choose an item, a unit and a price field.', ['X-Error-Code' => 'PRICE_CHANGE_LINE_INVALID']);
+                abort(422, $label.': choose an item, a unit and a price field.', ['X-Error-Code' => 'PRICE_CHANGE_LINE_INCOMPLETE', 'X-Error-Params' => (string) json_encode(['line' => $index + 1])]);
             }
             $uom = ItemUom::query()->find($uomId);
             if ($uom === null || (string) $uom->item_id !== $itemId) {
-                abort(422, $label.': the unit does not belong to this item.', ['X-Error-Code' => 'PRICE_CHANGE_LINE_INVALID']);
+                abort(422, $label.': the unit does not belong to this item.', ['X-Error-Code' => 'PRICE_CHANGE_UNIT_MISMATCH', 'X-Error-Params' => (string) json_encode(['line' => $index + 1])]);
             }
             $new = PriceMath::normalize($line['new_value'] ?? null);
             if (Decimal::isNegative($new)) {
-                abort(422, $label.': the new price cannot be negative.', ['X-Error-Code' => 'PRICE_CHANGE_LINE_INVALID']);
+                abort(422, $label.': the new price cannot be negative.', ['X-Error-Code' => 'PRICE_CHANGE_NEGATIVE', 'X-Error-Params' => (string) json_encode(['line' => $index + 1])]);
             }
 
             $priceListId = null;
@@ -394,7 +394,7 @@ final class PriceChangeService
                 $priceListId = isset($line['price_list_id']) ? (int) $line['price_list_id'] : 0;
                 $minQuantity = Decimal::round($line['min_quantity'] ?? 0, 6);
                 if ($priceListId <= 0) {
-                    abort(422, $label.': a price list row needs its list.', ['X-Error-Code' => 'PRICE_CHANGE_LINE_INVALID']);
+                    abort(422, $label.': a price list row needs its list.', ['X-Error-Code' => 'PRICE_CHANGE_LIST_REQUIRED', 'X-Error-Params' => (string) json_encode(['line' => $index + 1])]);
                 }
                 $row = PriceListItem::query()
                     ->where('price_list_id', $priceListId)
@@ -403,7 +403,7 @@ final class PriceChangeService
                     ->where('min_quantity', $minQuantity)
                     ->first();
                 if ($row === null) {
-                    abort(422, $label.': that price list row does not exist.', ['X-Error-Code' => 'PRICE_CHANGE_ROW_MISSING']);
+                    abort(422, $label.': that price list row does not exist.', ['X-Error-Code' => 'PRICE_CHANGE_ROW_MISSING', 'X-Error-Params' => (string) json_encode(['line' => $index + 1])]);
                 }
                 $old = $this->money($row->price);
             } else {
@@ -412,7 +412,7 @@ final class PriceChangeService
 
             $key = $field->value.'|'.$itemId.'|'.$uomId.'|'.($priceListId ?? '').'|'.($minQuantity ?? '');
             if (isset($seen[$key])) {
-                abort(422, $label.': this price appears twice.', ['X-Error-Code' => 'PRICE_CHANGE_LINE_INVALID']);
+                abort(422, $label.': this price appears twice.', ['X-Error-Code' => 'PRICE_CHANGE_DUPLICATE', 'X-Error-Params' => (string) json_encode(['line' => $index + 1])]);
             }
             $seen[$key] = true;
             $out[] = [

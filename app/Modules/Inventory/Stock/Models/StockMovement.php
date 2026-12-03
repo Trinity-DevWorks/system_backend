@@ -23,6 +23,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
     'value_delta',
     'negative_fill_quantity',
     'cost_correction',
+    'below_zero_open',
     'type',
     'reference_type',
     'reference_id',
@@ -43,6 +44,7 @@ class StockMovement extends Model
             'value_delta' => 'decimal:4',
             'negative_fill_quantity' => 'decimal:6',
             'cost_correction' => 'decimal:4',
+            'below_zero_open' => 'decimal:6',
             'type' => StockMovementType::class,
         ];
     }

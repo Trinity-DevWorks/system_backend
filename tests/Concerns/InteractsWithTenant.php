@@ -53,6 +53,8 @@ trait InteractsWithTenant
         if ($snapshot !== null && $existing !== null) {
             TenantSnapshot::restore($tenantId);
             $this->tenant = $existing;
+            // Modules live in the central database: an earlier test may have switched one off.
+            app(ModuleEntitlementService::class)->grantAll($this->tenant);
             $this->tenant->run(function () use ($snapshot): void {
                 $this->tenantUser = User::query()->findOrFail($snapshot['user_id']);
             });

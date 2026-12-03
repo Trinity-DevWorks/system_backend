@@ -13,12 +13,13 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Open posted invoices aged from the due date. Drafts and reversed invoices are not open.
+ * Open posted invoices aged from the due date, less the party's unused credit (credit notes, money on account), so
+ * the total is the party's balance. Drafts and reversed documents are not open.
  */
 class AgingReportService
 {
     /** @var list<string> */
-    private const BUCKETS = ['current', '1_30', '31_60', '61_90', '90_plus'];
+    private const BUCKETS = ['current', '1_30', '31_60', '61_90', '90_plus', 'credits'];
 
     public function __construct(
         private readonly FiscalCalendar $fiscal,
@@ -82,7 +83,8 @@ class AgingReportService
         $query = DB::table($invoiceTable.' as i')
             ->join($partyTable.' as p', 'p.id', '=', 'i.'.$partyColumn)
             ->where('i.status', 'posted')
-            ->where('i.net_to_pay', '>', 0);
+            ->where('i.net_to_pay', '>', 0)
+            ->whereDate('i.invoice_date', '<=', $asOf);
         $this->applyBranch($query, $scope['filters']);
 
         $documents = $query->orderBy('p.name')->orderBy('i.invoice_number')->get([
@@ -105,19 +107,7 @@ class AgingReportService
             $bucket = $this->bucket($due !== null ? (string) $due : $asOf, $asOfDate);
             $amount = JournalMath::store(PrimaryMoney::convert($document->net_to_pay, $document->exchange_rate));
             $key = (string) $document->party_id;
-            if (! isset($parties[$key])) {
-                $parties[$key] = [
-                    $idKey => $key,
-                    'code' => (string) ($document->code ?? ''),
-                    'name' => (string) ($document->name ?? ''),
-                    'current' => '0',
-                    '1_30' => '0',
-                    '31_60' => '0',
-                    '61_90' => '0',
-                    '90_plus' => '0',
-                    'total' => '0',
-                ];
-            }
+            $parties[$key] ??= $this->party($idKey, $key, $document);
             $parties[$key][$bucket] = JournalMath::add($parties[$key][$bucket], $amount);
             $parties[$key]['total'] = JournalMath::add($parties[$key]['total'], $amount);
 
@@ -131,6 +121,14 @@ class AgingReportService
                     'net_to_pay' => $amount,
                 ];
             }
+        }
+
+        foreach ($this->credits($partyTable, $partyColumn, $codeColumn, $asOf, $scope['filters']) as $credit) {
+            $key = (string) $credit->party_id;
+            $amount = JournalMath::neg(JournalMath::store(PrimaryMoney::convert($credit->amount, $credit->exchange_rate)));
+            $parties[$key] ??= $this->party($idKey, $key, $credit);
+            $parties[$key]['credits'] = JournalMath::add($parties[$key]['credits'], $amount);
+            $parties[$key]['total'] = JournalMath::add($parties[$key]['total'], $amount);
         }
 
         $rows = [];
@@ -154,6 +152,51 @@ class AgingReportService
         }
 
         return $report;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function party(string $idKey, string $key, object $row): array
+    {
+        return [
+            $idKey => $key,
+            'code' => (string) ($row->code ?? ''),
+            'name' => (string) ($row->name ?? ''),
+            ...array_fill_keys([...self::BUCKETS, 'total'], '0'),
+        ];
+    }
+
+    /**
+     * Credit the party has not used yet, in each document's own currency.
+     *
+     * @param  array<string, mixed>  $filters
+     * @return list<object>
+     */
+    private function credits(string $partyTable, string $partyColumn, string $codeColumn, string $asOf, array $filters): array
+    {
+        $note = fn (string $table, string $date, string $amount): Builder => DB::table($table.' as i')
+            ->join($partyTable.' as p', 'p.id', '=', 'i.'.$partyColumn)
+            ->where('i.status', 'posted')
+            ->whereDate('i.'.$date, '<=', $asOf)
+            ->whereRaw("({$amount}) > 0")
+            ->selectRaw("i.{$partyColumn} as party_id, p.{$codeColumn} as code, p.name as name, i.exchange_rate, ({$amount}) as amount");
+
+        $queries = $partyTable === 'customers'
+            ? [
+                $note('sales_credit_notes', 'credit_date', 'i.open_credit'),
+                $note('sales_invoices', 'invoice_date', 'i.extra_credit - i.extra_credit_used'),
+                $note('customer_receipts', 'payment_date', 'i.amount - (SELECT COALESCE(SUM(a.amount), 0) FROM customer_receipt_allocations a WHERE a.customer_receipt_id = i.id)'),
+            ]
+            : [$note('purchase_debit_notes', 'debit_date', 'i.open_credit')];
+
+        $rows = [];
+        foreach ($queries as $query) {
+            $this->applyBranch($query, $filters);
+            $rows = [...$rows, ...$query->get()->all()];
+        }
+
+        return $rows;
     }
 
     /**
@@ -206,14 +249,7 @@ class AgingReportService
      */
     private function totals(array $rows): array
     {
-        $totals = [
-            'current' => '0',
-            '1_30' => '0',
-            '31_60' => '0',
-            '61_90' => '0',
-            '90_plus' => '0',
-            'total' => '0',
-        ];
+        $totals = array_fill_keys([...self::BUCKETS, 'total'], '0');
         foreach ($rows as $row) {
             foreach ($totals as $column => $amount) {
                 $totals[$column] = JournalMath::add($amount, $row[$column] ?? '0');

@@ -17,6 +17,7 @@ return new class extends Migration
             $table->string('outcome', 24);
             $table->decimal('quantity', 14, 6);
             $table->decimal('base_quantity', 14, 6);
+            $table->decimal('value', 20, 4)->default(0);
             $table->foreignId('item_uom_id')->nullable()->constrained('item_uoms')->nullOnDelete();
             $table->foreignId('stock_adjustment_reason_id')->constrained('stock_adjustment_reasons')->restrictOnDelete();
             $table->text('notes')->nullable();

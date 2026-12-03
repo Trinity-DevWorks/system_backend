@@ -11,6 +11,7 @@ use App\Modules\Inventory\Stock\Enums\StockMovementType;
 use App\Modules\Inventory\Stock\Models\StockBalance;
 use App\Modules\Inventory\Stock\Models\StockMovement;
 use App\Modules\Inventory\Stock\Models\StockRevaluationLine;
+use App\Modules\Inventory\Stock\Models\StockTransfer;
 use App\Modules\Inventory\Stock\Support\NegativeStockPolicy;
 use App\Modules\Notification\Services\InstantLotExpiryNotifier;
 use App\Modules\Notification\Services\InstantLowStockNotifier;
@@ -115,6 +116,7 @@ class StockMovementService
                 $data->unitCost,
                 (int) $movement->id,
                 $data->valueDelta,
+                $data->referenceType === StockTransfer::REFERENCE_TYPE,
             );
 
             $movement->update([
@@ -122,6 +124,7 @@ class StockMovementService
                 'value_delta' => $costing['value_delta'],
                 'negative_fill_quantity' => $costing['negative_fill_quantity'],
                 'cost_correction' => $costing['cost_correction'],
+                'below_zero_open' => $costing['below_zero'],
             ]);
 
             $balance->update(['quantity' => $newQuantity]);
@@ -172,7 +175,7 @@ class StockMovementService
             $item = Item::query()->findOrFail($itemId);
             $balance = StockBalance::lockRow($itemId, $warehouseId, $lotId);
 
-            $this->inventoryCostingService->addLandedValue($item, $balance, $value, $sourceMovementId);
+            $added = $this->inventoryCostingService->addLandedValue($item, $balance, $value, $sourceMovementId);
             $balance->refresh();
 
             return StockMovement::query()->create([
@@ -181,7 +184,7 @@ class StockMovementService
                 'lot_id' => $lotId,
                 'quantity_delta' => '0',
                 'unit_cost' => $balance->unit_cost,
-                'value_delta' => $value,
+                'value_delta' => $added,
                 'type' => StockMovementType::LandedCost->value,
                 'reference_type' => 'landed_cost',
                 'reference_id' => $landedCostId,
@@ -264,8 +267,6 @@ class StockMovementService
             'quantity_delta' => $reverseDelta,
             'unit_cost' => $original->unit_cost,
             'value_delta' => bcmul((string) ($original->value_delta ?? '0'), '-1', 4),
-            'negative_fill_quantity' => bcmul((string) ($original->negative_fill_quantity ?? '0'), '-1', 6),
-            'cost_correction' => bcmul((string) ($original->cost_correction ?? '0'), '-1', 4),
             'type' => $original->type,
             'reference_type' => $original->reference_type,
             'reference_id' => $original->reference_id,
@@ -274,17 +275,7 @@ class StockMovementService
             'user_id' => $userId,
         ]);
 
-        $this->inventoryCostingService->unwind(
-            $item,
-            $balance,
-            $originalDelta,
-            (string) ($original->value_delta ?? '0'),
-            $original->unit_cost !== null ? (string) $original->unit_cost : null,
-            (int) $original->id,
-            (int) $reverse->id,
-            (string) ($original->cost_correction ?? '0'),
-            (string) ($original->negative_fill_quantity ?? '0'),
-        );
+        $this->inventoryCostingService->unwind($item, $balance, $original, $reverse);
 
         $balance->update(['quantity' => $newQuantity]);
 
@@ -336,7 +327,7 @@ class StockMovementService
             'user_id' => $userId,
         ]);
 
-        $this->inventoryCostingService->unwindRevalue(
+        $extra = $this->inventoryCostingService->unwindRevalue(
             $item,
             $balance,
             (string) ($original->value_delta ?? '0'),
@@ -344,6 +335,8 @@ class StockMovementService
             (int) $original->id,
             (int) $reverse->id,
         );
+        // Revalued stock already sold: what could not be taken out is a cost correction for the reversal's entry.
+        $reverse->update(['cost_correction' => $extra]);
     }
 
     private function assertStockableItem(Item $item): void

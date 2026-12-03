@@ -10,58 +10,52 @@ This is **scaffolding only** — there is no live staging/production host wired 
 | Repo | Role |
 |------|------|
 | `system_backend` | Laravel multi-tenant API (this repo) |
-| `system_frontend` | Next.js UI (sibling clone) |
-| `system_blockchain` | Out of scope until it has code |
-
-Expected local layout when using the full Compose profile:
+| `system_frontend` | Next.js UI, checked out next to it as `../frontend` |
 
 ```text
-Projects/ERP/
-  system_backend/    ← docker compose lives here
-  system_frontend/   ← built via profile `with-frontend`
+system/
+  backend/    ← docker compose lives here
+  frontend/   ← built by the `frontend` service
 ```
 
-## Docker Compose (local production-shaped stack)
+## Docker Compose (test environment)
 
-Uses **PostgreSQL** (same driver as local `DB_CONNECTION=pgsql`), Redis, API, queue, optional frontend.
-
-From `system_backend`:
+One command runs the whole system:
 
 ```bash
-# API + PostgreSQL + Redis + queue worker
 docker compose up -d --build
-
-# Also build/run the Next.js frontend (requires sibling system_frontend)
-docker compose --profile with-frontend up -d --build
+docker compose exec app php artisan db:seed --force   # demo tenant, first time only
 ```
 
-If you previously ran the MySQL-based Compose stack, remove the old services/volumes once:
-
-```bash
-docker compose down
-docker volume rm system_backend_mysql_data 2>/dev/null || true
-```
-
-Services:
+The `.env` next to `docker-compose.yml` must have `APP_KEY` (all backend containers share it). `REVERB_APP_ID`, `REVERB_APP_KEY` and `REVERB_APP_SECRET` are read from it too (defaults exist). Generate a key with `php artisan key:generate --show`.
 
 | Service | Host port | Notes |
 |---------|-----------|--------|
-| `app` | 8080 → 8000 | nginx + PHP-FPM (not `artisan serve`) |
-| `queue` | — | `queue:work` (required for tenant create bootstrap jobs) |
-| `scheduler` | — | `schedule:work` (audit prune, digests, recurring entries, deferrals). Without it, scheduled commands do not run. A host cron `* * * * * php artisan schedule:run` is the alternative. |
-| `postgres` | 5433 → 5432 | Central DB `erp_central` (5433 avoids clash with local Postgres) |
-| `redis` | (internal) | Cache + queue |
-| `frontend` | 3000 | Profile `with-frontend` only |
+| `frontend` | 3000 | Next.js production build |
+| `app` | 8088 → 8000 | nginx + PHP-FPM. Runs central and tenant migrations on start |
+| `reverb` | 8089 → 8080 | Live updates (notifications) over WebSocket |
+| `queue` | — | `queue:work` (tenant creation, emails, exports) |
+| `scheduler` | — | `schedule:work` (prices, periodic accounting, prunes, digests, depreciation) |
+| `postgres` | 5433 → 5432 | Central DB `erp_central`; one schema per tenant |
+| `redis` | (internal) | Cache, sessions, queue |
+| `mailpit` | 1025, 8025 | Profile `with-mail`; only usable with `APP_ENV=local` |
 
-> **Performance note:** The previous `php artisan serve` process handles **one request at a time**. The UI often fires several API calls on navigation, so they queued and felt slow only under Docker. The app container now runs **nginx + PHP-FPM** so those requests run concurrently.
+The stack runs with `APP_ENV=staging` and `APP_DEBUG=false`. Workers start only after `app` is healthy (`/api/health`), so migrations finish first.
 
-Generate a real `APP_KEY` once and put it in a `.env` next to compose (or export it) so `app` and `queue` share the same key:
+What the containers do on start (`docker/entrypoint.sh`): write the Compose settings into `.env`, cache config/routes/events/views (`php artisan optimize`, skipped when `APP_ENV=local`), and in `app` only, run central and tenant migrations.
 
-```bash
-# On a machine with PHP/Laravel available:
-php artisan key:generate --show
-# Then: APP_KEY=base64:... docker compose up -d
-```
+Production-minded defaults:
+
+- **Passwords:** the database password comes from `DOCKER_DB_PASSWORD` in `.env` (default `secret`, test only). Set it before the first start; Postgres keeps the first one.
+- **Database port** 5433 is bound to `127.0.0.1`, so only the machine itself can reach it.
+- **Logs** rotate at 10 MB, 5 files per container.
+- **Health checks** on `app`, `reverb`, `frontend`, `postgres` and `redis`; `docker compose ps` shows them.
+- **Queue worker** restarts itself every hour (`--max-time=3600`) and gets 100 s to finish a job on stop.
+- **Mail** uses the `log` driver until a company sets its own SMTP in Settings → Email.
+
+Stop the local dev servers first (they share port 3000). Data lives in the `postgres_data`, `redis_data` and `app_storage` volumes; `docker compose down -v` wipes them.
+
+Frontend `NEXT_PUBLIC_*` values are baked in at build time: rebuild the `frontend` image after changing them. The browser must reach the API on 8088 and Reverb on 8089.
 
 ## Migrations and tenancy
 
@@ -73,11 +67,11 @@ Stancl tenancy with PostgreSQL uses:
 Typical first boot after Compose is healthy:
 
 ```bash
-# Seed demo tenant + owner (queue worker must be running)
+# Seed demo tenant + owner
 docker compose exec app php artisan db:seed --force
 
-# Health (Compose publishes API on host 8080)
-curl -s http://localhost:8080/api/health
+# Health (Compose publishes the API on host 8088)
+curl -s http://localhost:8088/api/health
 ```
 
 Demo tenant (`TenantSeeder`): open **http://tenant.localhost:3000**, login `tenant@gmail.com` / `12345678`.
@@ -92,7 +86,7 @@ Tenant APIs are identified by **hostname** (e.g. `tenant.localhost`). Map hosts 
 
 ### Frontend “Network Error”
 
-Docker frontend builds with `NODE_ENV=production`. URL helpers must honor `NEXT_PUBLIC_*` (see `system_frontend/lib/config.js`). Rebuild the frontend image after changing those build args. Browser calls must use host port **8080**, not 8000.
+Docker frontend builds with `NODE_ENV=production`. URL helpers must honor `NEXT_PUBLIC_*` (see `system_frontend/lib/config.js`). Rebuild the frontend image after changing those build args. Browser calls must use host port **8088**.
 ## Environment checklist (names only — no secrets in git)
 
 See [`.env.example`](../.env.example). Important groups:

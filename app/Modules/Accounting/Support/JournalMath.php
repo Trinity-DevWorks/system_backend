@@ -20,7 +20,8 @@ final class JournalMath
 
     public static function scale(): int
     {
-        return min(self::STORAGE_SCALE, PriceMath::scale());
+        // Outside a company (unit tests) there is no setting to follow.
+        return tenancy()->initialized ? min(self::STORAGE_SCALE, PriceMath::scale()) : self::STORAGE_SCALE;
     }
 
     public static function round(mixed $value, ?int $scale = null): string

@@ -42,6 +42,12 @@ class StoreSalesCreditNoteRequest extends FormRequest
             'lines.*.return_action' => ['nullable', 'string', 'in:restock,waste'],
             'lines.*.serial_numbers' => ['nullable', 'array', 'max:5000'],
             'lines.*.serial_numbers.*' => ['nullable', 'string', 'max:100'],
+            'lines.*.components' => ['nullable', 'array', 'max:200'],
+            'lines.*.components.*.item_id' => ['required', 'uuid'],
+            'lines.*.components.*.lot_id' => ['nullable', 'integer'],
+            'lines.*.components.*.quantity' => ['nullable', 'numeric', 'min:0'],
+            'lines.*.components.*.serial_numbers' => ['nullable', 'array', 'max:5000'],
+            'lines.*.components.*.serial_numbers.*' => ['nullable', 'string', 'max:100'],
             'lines.*.warehouse_id' => ['nullable', 'integer', 'exists:warehouses,id'],
             'lines.*.description' => ['nullable', 'string', 'max:500'],
         ];

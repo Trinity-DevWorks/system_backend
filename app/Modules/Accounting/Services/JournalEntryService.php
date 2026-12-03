@@ -239,8 +239,11 @@ class JournalEntryService
 
     /**
      * Post a mirror entry (sides swapped) and mark the original reversed. Caller owns the transaction.
+     * `$extra` are balanced lines only the reversal needs.
+     *
+     * @param  list<JournalLineData>  $extra
      */
-    public function reverseEntry(JournalEntry $original, ?string $userId, ?string $date = null, ?string $sourceId = null): JournalEntry
+    public function reverseEntry(JournalEntry $original, ?string $userId, ?string $date = null, ?string $sourceId = null, array $extra = []): JournalEntry
     {
         if ($original->status !== JournalEntryStatus::Posted) {
             abort(422, 'Only posted journal entries can be reversed.', ['X-Error-Code' => 'JOURNAL_ENTRY_NOT_POSTED']);
@@ -248,6 +251,7 @@ class JournalEntryService
 
         $reversalDate = $date ?? Carbon::today()->toDateString();
         $this->assertPeriodOpen($this->dateString($reversalDate));
+        $extraTotal = array_reduce($extra, fn (string $sum, JournalLineData $line): string => bcadd($sum, $line->debit, 4), '0');
 
         $reversal = JournalEntry::query()->create([
             'entry_number' => app(DocumentNumberService::class)->next(DocumentType::JournalEntry, $original->branch_id !== null ? (int) $original->branch_id : null, $reversalDate),
@@ -259,8 +263,8 @@ class JournalEntryService
             'branch_id' => $original->branch_id,
             'description' => mb_substr('Reversal of '.$original->entry_number.($original->description ? ' — '.$original->description : ''), 0, 500),
             'status' => JournalEntryStatus::Posted,
-            'total_debit' => $original->total_credit,
-            'total_credit' => $original->total_debit,
+            'total_debit' => bcadd((string) $original->total_credit, $extraTotal, 4),
+            'total_credit' => bcadd((string) $original->total_debit, $extraTotal, 4),
             'created_by' => $userId,
             'posted_by' => $userId,
             'posted_at' => now(),
@@ -279,6 +283,20 @@ class JournalEntryService
                 'party_id' => $line->party_id,
                 'description' => $line->description,
                 'sort_order' => $line->sort_order,
+            ];
+        }
+        foreach ($extra as $line) {
+            $rows[] = [
+                'account_id' => $line->accountId,
+                'debit' => $line->debit,
+                'credit' => $line->credit,
+                'currency_id' => $line->currencyId,
+                'exchange_rate' => $line->exchangeRate,
+                'amount_currency' => $line->amountCurrency,
+                'party_type' => $line->partyType,
+                'party_id' => $line->partyId,
+                'description' => $line->description,
+                'sort_order' => count($rows),
             ];
         }
         $this->writeLines($reversal, $rows);
@@ -321,6 +339,7 @@ class JournalEntryService
         if ($closedThrough !== null && $date <= $closedThrough) {
             abort(422, 'Books are closed through '.$closedThrough.'.', [
                 'X-Error-Code' => 'PERIOD_LOCKED',
+                'X-Error-Params' => (string) json_encode(['date' => $closedThrough]),
             ]);
         }
     }

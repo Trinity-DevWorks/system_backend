@@ -6,7 +6,6 @@ namespace App\Modules\Inventory\Purchasing\PurchaseDebitNote\Services;
 
 use App\Modules\Accounting\FixedAsset\Services\FixedAssetService;
 use App\Modules\Accounting\Services\JournalPostingService;
-use App\Modules\Inventory\Item\Models\BundleItem;
 use App\Modules\Inventory\Item\Models\Item;
 use App\Modules\Inventory\Purchasing\Enums\PurchaseInvoiceStatus;
 use App\Modules\Inventory\Purchasing\Models\PurchaseInvoice;
@@ -758,17 +757,8 @@ class PurchaseDebitNoteService
 
     private function postReturnStock(PurchaseDebitNote $note, PurchaseDebitNoteLine $line, ?string $userId): void
     {
-        $item = $line->item ?? Item::query()->with('itemType')->findOrFail($line->item_id);
+        $item = $line->item ?? Item::query()->findOrFail($line->item_id);
         $warehouseId = (int) ($line->warehouse_id ?? 0);
-        if ($this->isBundle($item)) {
-            if ($warehouseId <= 0) {
-                $this->fail('A warehouse is required to return this line.', 'PURCHASE_DEBIT_NOTE_WAREHOUSE_REQUIRED');
-            }
-            $this->warehouseService->assertVisibleById($warehouseId);
-            $this->postBundleReturn($note, $line, $item, $warehouseId, $userId);
-
-            return;
-        }
         if (! $item->track_inventory) {
             return;
         }
@@ -806,43 +796,6 @@ class PurchaseDebitNoteService
         InventorySerialService::assertSubset($received, $chosen ?? [], $item->name);
 
         return $chosen;
-    }
-
-    private function postBundleReturn(PurchaseDebitNote $note, PurchaseDebitNoteLine $line, Item $bundle, int $warehouseId, ?string $userId): void
-    {
-        $components = BundleItem::query()->where('bundle_item_id', $bundle->id)->with('childItem.itemType')->get();
-        if ($components->isEmpty()) {
-            $this->fail('Bundle has no components.', 'PURCHASE_DEBIT_NOTE_BUNDLE_EMPTY');
-        }
-        foreach ($components as $component) {
-            $child = $component->childItem;
-            if (! $child instanceof Item || ! $child->track_inventory) {
-                continue;
-            }
-            if ($child->track_lots) {
-                $this->fail('Lot-tracked bundle components cannot be returned on a debit note.', 'PURCHASE_DEBIT_NOTE_BUNDLE_LOT_NOT_SUPPORTED');
-            }
-            if ($child->track_serials) {
-                $this->fail('Bundles with serial-numbered components cannot be returned on a debit note.', 'PURCHASE_DEBIT_NOTE_BUNDLE_SERIAL_NOT_SUPPORTED');
-            }
-            $baseQty = bcmul((string) $line->base_quantity, (string) $component->quantity, 6);
-            $this->stockMovementService->post(StockMovementData::forPurchaseReturn(
-                itemId: (string) $child->id,
-                warehouseId: $warehouseId,
-                quantityDelta: bcmul($baseQty, '-1', 6),
-                purchaseDebitNoteId: (string) $note->id,
-                itemUomId: null,
-                notes: 'PDN '.$note->debit_note_number.' bundle '.$bundle->item_code,
-                userId: $userId,
-            ));
-        }
-    }
-
-    private function isBundle(Item $item): bool
-    {
-        $item->loadMissing('itemType:id,code');
-
-        return $item->itemType !== null && strtoupper((string) $item->itemType->code) === 'BUNDLE';
     }
 
     /**

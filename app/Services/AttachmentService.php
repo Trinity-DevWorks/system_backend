@@ -320,6 +320,7 @@ class AttachmentService
         if ($count >= $max) {
             abort(422, "This record may have at most {$max} attachments.", [
                 'X-Error-Code' => 'ATTACHMENT_QUOTA_EXCEEDED',
+                'X-Error-Params' => (string) json_encode(['max' => $max]),
             ]);
         }
     }

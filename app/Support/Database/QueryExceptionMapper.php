@@ -17,6 +17,20 @@ final class QueryExceptionMapper
 {
     private const SQLSTATE_FOREIGN_KEY_VIOLATION = '23503';
 
+    /**
+     * Values a column cannot hold are the caller's mistake, not a server error: a malformed id finds nothing,
+     * a bad date or a number that is too large is invalid input.
+     */
+    public static function tryInvalidValueResponse(QueryException $exception): ?JsonResponse
+    {
+        return match ($exception->errorInfo[0] ?? null) {
+            '22P02' => ApiResponse::notFound('Resource not found.', 'NOT_FOUND'),
+            '22007', '22008' => ApiResponse::error('A date is not valid.', 422, null, [], null, null, 'INVALID_DATE'),
+            '22003' => ApiResponse::error('A number is too large.', 422, null, [], null, null, 'NUMBER_TOO_LARGE'),
+            default => null,
+        };
+    }
+
     public static function tryForeignKeyViolationResponse(QueryException $exception): ?JsonResponse
     {
         if (! self::isForeignKeyViolation($exception)) {

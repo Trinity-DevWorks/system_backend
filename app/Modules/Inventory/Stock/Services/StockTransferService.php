@@ -19,6 +19,7 @@ use App\Modules\Inventory\Stock\Models\StockTransferClosureLine;
 use App\Modules\Inventory\Stock\Models\StockTransferLine;
 use App\Modules\Inventory\Stock\Models\StockTransferReceipt;
 use App\Modules\Inventory\Stock\Models\StockTransferReceiptLine;
+use App\Modules\Inventory\Stock\Support\InventoryCostingMath;
 use App\Modules\Inventory\Stock\Support\StockTransferLineQuantity;
 use App\Modules\Inventory\Stock\Support\StockTransferRules;
 use App\Modules\Notification\Services\DomainNotificationPublisher;
@@ -179,7 +180,8 @@ class StockTransferService
             StockTransferRules::assertCancellable($locked);
             if ($locked->status === StockTransferStatus::InTransit) {
                 StockTransferRules::assertCanCancelTransit($locked);
-                $this->restoreSourceStock($locked, $userId);
+                $correction = $this->restoreSourceStock($locked, $userId);
+                $this->journalPostingService->stockTransferCancelled($locked, $correction, $userId);
             }
 
             $locked->update(['status' => StockTransferStatus::Cancelled]);
@@ -252,7 +254,7 @@ class StockTransferService
 
             $lines = $this->lockTransferLines($locked);
             $posted = $this->normalizeReceiptLines($lines, $data['lines'] ?? []);
-            $outCosts = $this->transferOutUnitCosts((string) $locked->id);
+            $dispatched = $this->dispatchedValues((string) $locked->id);
             $referenceNote = 'Transfer '.$locked->transfer_number;
             $receivedDate = $this->normalizeReceivedDate($data['received_date'] ?? null);
 
@@ -275,7 +277,7 @@ class StockTransferService
                 $qty = $row['quantity'];
                 $baseQty = $row['base_quantity'];
                 $lineNote = $row['notes'] ?? ($line->notes ? $referenceNote.' — '.$line->notes : $referenceNote);
-                $unitCost = $outCosts->get(self::costKey((string) $line->item_id, $line->lot_id ? (int) $line->lot_id : null));
+                $value = self::lineValue($dispatched, $line, $baseQty);
                 $serials = $this->inventorySerialService->pickFromTransit(
                     Item::query()->findOrFail($line->item_id),
                     $line->serial_numbers,
@@ -304,8 +306,9 @@ class StockTransferService
                     itemUomId: $line->item_uom_id ? (int) $line->item_uom_id : null,
                     notes: $lineNote,
                     userId: $userId,
-                    unitCost: $unitCost !== null ? (string) $unitCost : null,
+                    unitCost: $value !== null ? InventoryCostingMath::unitCostFromValue($baseQty, $value) : null,
                     lotId: $line->lot_id ? (int) $line->lot_id : null,
+                    valueDelta: $value,
                 )->withSerials($serials));
                 $correction = bcadd($correction, (string) ($arrived->cost_correction ?? '0'), 4);
 
@@ -344,7 +347,7 @@ class StockTransferService
 
             $lines = $this->lockTransferLines($locked);
             $posted = $this->normalizeCloseLines($lines, $data['lines'] ?? []);
-            $outCosts = $this->transferOutUnitCosts((string) $locked->id);
+            $dispatched = $this->dispatchedValues((string) $locked->id);
             $referenceNote = 'Transfer '.$locked->transfer_number.' — leftover';
 
             $closure = StockTransferClosure::query()->create([
@@ -356,12 +359,14 @@ class StockTransferService
             ]);
             app(DocumentNumberService::class)->assign($closure, 'closure_number', DocumentType::StockTransferClosure, (int) $closure->branch_id, now());
 
+            $correction = '0';
             foreach ($posted as $row) {
                 /** @var StockTransferLine $line */
                 $line = $row['line'];
                 $qty = $row['quantity'];
                 $baseQty = $row['base_quantity'];
                 $outcome = $row['outcome'];
+                $value = self::lineValue($dispatched, $line, $baseQty);
                 $item = Item::query()->findOrFail($line->item_id);
                 $serials = $this->inventorySerialService->pickFromTransit($item, $line->serial_numbers, $row['serial_numbers'], $baseQty);
 
@@ -374,6 +379,7 @@ class StockTransferService
                     'outcome' => $outcome->value,
                     'quantity' => $qty,
                     'base_quantity' => $baseQty,
+                    'value' => $value ?? '0',
                     'item_uom_id' => $line->item_uom_id,
                     'stock_adjustment_reason_id' => $row['reason_id'],
                     'notes' => $row['notes'],
@@ -381,8 +387,7 @@ class StockTransferService
 
                 if ($outcome === StockTransferClosureOutcome::Return) {
                     $lineNote = $row['notes'] ?? $referenceNote;
-                    $unitCost = $outCosts->get(self::costKey((string) $line->item_id, $line->lot_id ? (int) $line->lot_id : null));
-                    $this->stockMovementService->post(StockMovementData::forTransfer(
+                    $returned = $this->stockMovementService->post(StockMovementData::forTransfer(
                         itemId: (string) $line->item_id,
                         warehouseId: (int) $locked->from_warehouse_id,
                         quantityDelta: $baseQty,
@@ -391,9 +396,11 @@ class StockTransferService
                         itemUomId: $line->item_uom_id ? (int) $line->item_uom_id : null,
                         notes: $lineNote,
                         userId: $userId,
-                        unitCost: $unitCost !== null ? (string) $unitCost : null,
+                        unitCost: $value !== null ? InventoryCostingMath::unitCostFromValue($baseQty, $value) : null,
                         lotId: $line->lot_id ? (int) $line->lot_id : null,
+                        valueDelta: $value,
                     )->withSerials($serials));
+                    $correction = bcadd($correction, (string) ($returned->cost_correction ?? '0'), 4);
                     $line->update([
                         'returned_quantity' => bcadd((string) $line->returned_quantity, $qty, 6),
                         'returned_base_quantity' => bcadd((string) $line->returned_base_quantity, $baseQty, 6),
@@ -407,7 +414,7 @@ class StockTransferService
                 }
             }
 
-            $this->journalPostingService->stockTransferClosure($closure->load('lines'), $userId);
+            $this->journalPostingService->stockTransferClosure($closure->load('lines'), $userId, null, $correction);
 
             $this->syncLifecycleAfterReceive($locked, $userId);
 
@@ -642,18 +649,20 @@ class StockTransferService
         return now()->toDateString();
     }
 
-    private function restoreSourceStock(StockTransfer $transfer, ?string $userId): void
+    /** Puts everything back at the source; returns the cost correction when that filled negative stock. */
+    private function restoreSourceStock(StockTransfer $transfer, ?string $userId): string
     {
+        $correction = '0';
         $lines = $this->lockTransferLines($transfer);
-        $outCosts = $this->transferOutUnitCosts((string) $transfer->id);
+        $dispatched = $this->dispatchedValues((string) $transfer->id);
         $referenceNote = 'Transfer '.$transfer->transfer_number.' — cancelled';
 
         foreach ($lines as $line) {
             $baseQty = (string) $line->base_quantity;
             $lineNote = $line->notes ? $referenceNote.' — '.$line->notes : $referenceNote;
-            $unitCost = $outCosts->get(self::costKey((string) $line->item_id, $line->lot_id ? (int) $line->lot_id : null));
+            $value = self::lineValue($dispatched, $line, $baseQty);
 
-            $this->stockMovementService->post(StockMovementData::forTransfer(
+            $returned = $this->stockMovementService->post(StockMovementData::forTransfer(
                 itemId: (string) $line->item_id,
                 warehouseId: (int) $transfer->from_warehouse_id,
                 quantityDelta: $baseQty,
@@ -662,10 +671,14 @@ class StockTransferService
                 itemUomId: $line->item_uom_id ? (int) $line->item_uom_id : null,
                 notes: $lineNote,
                 userId: $userId,
-                unitCost: $unitCost !== null ? (string) $unitCost : null,
+                unitCost: $value !== null ? InventoryCostingMath::unitCostFromValue($baseQty, $value) : null,
                 lotId: $line->lot_id ? (int) $line->lot_id : null,
+                valueDelta: $value,
             )->withSerials($this->inventorySerialService->stillInTransit((string) $line->item_id, $line->serial_numbers)));
+            $correction = bcadd($correction, (string) ($returned->cost_correction ?? '0'), 4);
         }
+
+        return $correction;
     }
 
     /**
@@ -687,21 +700,40 @@ class StockTransferService
     }
 
     /**
-     * @return \Illuminate\Support\Collection<string, string>
+     * Value each line left the source with.
+     *
+     * @return array<string, string>
      */
-    private function transferOutUnitCosts(string $transferId): \Illuminate\Support\Collection
+    private function dispatchedValues(string $transferId): array
     {
-        /** @var \Illuminate\Support\Collection<string, string> $costs */
-        $costs = StockMovement::query()
-            ->where('reference_type', 'stock_transfer')
+        $values = [];
+        $movements = StockMovement::query()
+            ->where('reference_type', StockTransfer::REFERENCE_TYPE)
             ->where('reference_id', $transferId)
             ->where('type', StockMovementType::TransferOut)
-            ->get()
-            ->mapWithKeys(fn (StockMovement $movement): array => [
-                self::costKey((string) $movement->item_id, $movement->lot_id ? (int) $movement->lot_id : null) => (string) $movement->unit_cost,
-            ]);
+            ->get(['item_id', 'lot_id', 'value_delta']);
+        foreach ($movements as $movement) {
+            $values[self::costKey((string) $movement->item_id, $movement->lot_id ? (int) $movement->lot_id : null)] = bcmul((string) $movement->value_delta, '-1', 4);
+        }
 
-        return $costs;
+        return $values;
+    }
+
+    /**
+     * What `$baseQty` of a line is worth: received, returned and written-off parts add up to what left the source.
+     *
+     * @param  array<string, string>  $dispatched
+     */
+    private static function lineValue(array $dispatched, StockTransferLine $line, string $baseQty): ?string
+    {
+        $total = $dispatched[self::costKey((string) $line->item_id, $line->lot_id ? (int) $line->lot_id : null)] ?? null;
+
+        return $total === null ? null : InventoryCostingMath::runningSlice(
+            $total,
+            (string) $line->base_quantity,
+            StockTransferLineQuantity::allocatedBaseQuantity($line),
+            $baseQty,
+        );
     }
 
     private static function costKey(string $itemId, ?int $lotId): string

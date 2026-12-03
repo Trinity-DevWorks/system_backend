@@ -34,7 +34,6 @@ use App\Modules\Inventory\Purchasing\SupplierPayment\Models\SupplierPayment;
 use App\Modules\Inventory\Purchasing\SupplierPayment\Models\SupplierPaymentAllocation;
 use App\Modules\Inventory\Purchasing\SupplierRefund\Models\SupplierRefund;
 use App\Modules\Inventory\Purchasing\SupplierRefund\Models\SupplierRefundAllocation;
-use App\Modules\Inventory\Stock\Enums\StockMovementType;
 use App\Modules\Inventory\Stock\Enums\StockTransferClosureOutcome;
 use App\Modules\Inventory\Stock\Models\OpeningStock;
 use App\Modules\Inventory\Stock\Models\Production;
@@ -841,7 +840,7 @@ class JournalPostingService
             ->foreign($this->account(AccountRole::VatInput), JournalMath::neg($note->tax_total), $currencyId, $rate, null, null, $label);
 
         $lines = PurchaseDebitNoteLine::query()->where('purchase_debit_note_id', $id)->orderBy('id')->get();
-        $items = Item::query()->with('itemType:id,code')->whereIn('id', $lines->pluck('item_id')->filter()->unique()->all())->get()->keyBy('id');
+        $items = Item::query()->whereIn('id', $lines->pluck('item_id')->filter()->unique()->all())->get()->keyBy('id');
 
         if ($note->type === PurchaseDebitNoteType::Allowance) {
             $net = '0';
@@ -853,8 +852,7 @@ class JournalPostingService
             $nonStock = '0';
             foreach ($lines as $line) {
                 $item = $items->get((string) $line->item_id);
-                $isBundle = $item !== null && strtoupper((string) $item->itemType?->code) === 'BUNDLE';
-                if ($item === null || (! $item->track_inventory && ! $isBundle)) {
+                if ($item === null || ! $item->track_inventory) {
                     $nonStock = JournalMath::add($nonStock, $line->line_subtotal);
                 }
             }
@@ -1008,7 +1006,7 @@ class JournalPostingService
      * A write-off never returns the quantity transfer-out already removed, so the inventory
      * account has to give that value up. A return puts the stock back and posts nothing here.
      */
-    public function stockTransferClosure(StockTransferClosure $closure, ?string $userId, ?string $date = null): void
+    public function stockTransferClosure(StockTransferClosure $closure, ?string $userId, ?string $date = null, string $correction = '0'): void
     {
         $id = (string) $closure->id;
         if (! $this->shouldPost(StockTransferClosure::REFERENCE_TYPE, $id)) {
@@ -1016,17 +1014,14 @@ class JournalPostingService
         }
 
         $closure->loadMissing('lines');
-        $costs = $this->transferOutUnitCosts((string) $closure->stock_transfer_id);
         $total = '0';
         foreach ($closure->lines as $line) {
             if ($line->outcome !== StockTransferClosureOutcome::WriteOff) {
                 continue;
             }
-            $key = $line->item_id.'|'.($line->lot_id ?? '');
-            $value = JournalMath::mul((string) $line->base_quantity, $costs[$key] ?? '0');
-            $total = JournalMath::add($total, $value);
+            $total = JournalMath::add($total, (string) $line->value);
         }
-        if (JournalMath::isZero($total)) {
+        if (JournalMath::isZero($total) && JournalMath::isZero($correction)) {
             return;
         }
 
@@ -1034,6 +1029,8 @@ class JournalPostingService
         $builder = $this->builder()
             ->primary($this->account(AccountRole::InventoryShortage), $total, null, null, $label)
             ->primary($this->account(AccountRole::Inventory), JournalMath::neg($total), null, null, $label);
+        // Goods put back at the source may have filled negative stock there.
+        $this->addCostCorrection($builder, $correction, $label);
 
         $closedOn = $closure->closed_at?->toDateString() ?? Carbon::today()->toDateString();
         $this->create(
@@ -1128,11 +1125,36 @@ class JournalPostingService
             ->where('status', JournalEntryStatus::Posted)
             ->lockForUpdate()
             ->first();
+        $correction = $this->reversalCorrection($sourceType, $sourceId);
         if ($original === null) {
+            if (! JournalMath::isZero($correction)) {
+                $builder = $this->builder();
+                $this->addCostCorrection($builder, $correction, 'Reversal');
+                $this->create($sourceType, $sourceId, $date ?? Carbon::today()->toDateString(), 'Reversal — stock cost', null, $builder, $userId, JournalEntry::EVENT_REVERSE);
+            }
+
             return;
         }
 
-        $this->journalEntryService->reverseEntry($original, $userId, $date);
+        $extra = [];
+        if (! JournalMath::isZero($correction)) {
+            $builder = $this->builder();
+            $this->addCostCorrection($builder, $correction, 'Reversal');
+            $extra = $builder->lines($this->account(AccountRole::Rounding));
+        }
+        $this->journalEntryService->reverseEntry($original, $userId, $date, null, $extra);
+    }
+
+    /**
+     * Cost correction the stock reversal itself caused (goods already sold at another cost). A mirrored movement
+     * cancels its original's correction, so what is left over all of a document's movements is exactly that.
+     */
+    private function reversalCorrection(string $sourceType, string $sourceId): string
+    {
+        return (string) StockMovement::query()
+            ->where('reference_type', $sourceType)
+            ->where('reference_id', $sourceId)
+            ->sum('cost_correction');
     }
 
     private function stockVariance(string $type, string $id, string $label, string $date, ?int $branchId, ?string $userId, bool $netOnly, AccountRole $shortageRole = AccountRole::InventoryShortage): void
@@ -1507,26 +1529,6 @@ class JournalPostingService
     }
 
     /**
-     * Unit cost of each transfer-out movement, keyed by item and lot. Same costs a return uses.
-     *
-     * @return array<string, string>
-     */
-    private function transferOutUnitCosts(string $transferId): array
-    {
-        $costs = [];
-        $movements = StockMovement::query()
-            ->where('reference_type', StockTransfer::REFERENCE_TYPE)
-            ->where('reference_id', $transferId)
-            ->where('type', StockMovementType::TransferOut)
-            ->get(['item_id', 'lot_id', 'unit_cost']);
-        foreach ($movements as $movement) {
-            $costs[$movement->item_id.'|'.($movement->lot_id ?? '')] = (string) $movement->unit_cost;
-        }
-
-        return $costs;
-    }
-
-    /**
      * Stock that went below zero was sold at the last known cost. An inbound that fills it values that part at
      * its new cost; the difference (stored on its movements) moves between cost of sales and inventory here.
      */
@@ -1547,6 +1549,21 @@ class JournalPostingService
         $builder
             ->primary($this->account(AccountRole::CostOfGoodsSold), $amount, null, null, $label.' — negative stock cost')
             ->primary($this->account(AccountRole::Inventory), JournalMath::neg($amount), null, null, $label.' — negative stock cost');
+    }
+
+    /**
+     * A cancelled transfer puts the goods back; it only posts when that filled negative stock at the source.
+     */
+    public function stockTransferCancelled(StockTransfer $transfer, string $correction, ?string $userId): void
+    {
+        $id = (string) $transfer->id;
+        if (JournalMath::isZero($correction) || ! $this->shouldPost(StockTransfer::REFERENCE_TYPE, $id)) {
+            return;
+        }
+        $label = 'Transfer cancelled '.($transfer->transfer_number ?? $id);
+        $builder = $this->builder();
+        $this->addCostCorrection($builder, $correction, $label);
+        $this->create(StockTransfer::REFERENCE_TYPE, $id, Carbon::today()->toDateString(), $label, $this->documentBranch($transfer), $builder, $userId);
     }
 
     /**

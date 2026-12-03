@@ -15,6 +15,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
  * @property list<string>|null $serial_numbers
+ * @property list<array<string, mixed>>|null $components lots and serials of a bundle's components (see BundleComponents)
  */
 #[Fillable([
     'sales_credit_note_id',
@@ -24,6 +25,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
     'warehouse_id',
     'lot_id',
     'serial_numbers',
+    'components',
     'quantity',
     'base_quantity',
     'conversion_factor',
@@ -51,6 +53,7 @@ class SalesCreditNoteLine extends Model
     {
         return [
             'serial_numbers' => 'array',
+            'components' => 'array',
             'quantity' => 'decimal:6',
             'base_quantity' => 'decimal:6',
             'conversion_factor' => 'decimal:6',

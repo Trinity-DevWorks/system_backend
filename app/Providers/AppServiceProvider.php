@@ -64,8 +64,6 @@ use App\Modules\Inventory\Purchasing\SupplierRefund\Models\SupplierRefund;
 use App\Modules\Inventory\ScaleBarcode\Models\ScaleBarcodeFormat;
 use App\Modules\Inventory\ScaleBarcode\Models\ScaleExportTemplate;
 use App\Modules\Inventory\ScaleBarcode\Models\ScaleLabelTemplate;
-use App\Modules\Inventory\Stock\Models\BundleExplosion;
-use App\Modules\Inventory\Stock\Models\BundleExplosionLine;
 use App\Modules\Inventory\Stock\Models\InventorySerial;
 use App\Modules\Inventory\Stock\Models\ItemWarehouseReplenishment;
 use App\Modules\Inventory\Stock\Models\OpeningStock;
@@ -243,8 +241,6 @@ class AppServiceProvider extends ServiceProvider
             'stock_revaluation_line' => StockRevaluationLine::class,
             'production' => Production::class,
             'production_line' => ProductionLine::class,
-            'bundle_explosion' => BundleExplosion::class,
-            'bundle_explosion_line' => BundleExplosionLine::class,
             'stock_count' => StockCount::class,
             'stock_count_line' => StockCountLine::class,
             'item_warehouse_replenishment' => ItemWarehouseReplenishment::class,

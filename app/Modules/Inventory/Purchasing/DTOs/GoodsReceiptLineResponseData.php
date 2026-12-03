@@ -14,7 +14,8 @@ readonly class GoodsReceiptLineResponseData
     public static function fromModel(GoodsReceiptLine $line): array
     {
         $line->loadMissing([
-            'item:id,item_code,name,is_active,allow_purchase,track_inventory,track_lots,track_serials',
+            'item:id,item_code,name,is_active,allow_purchase,track_inventory,track_lots,track_serials,vat_group_id',
+            'item.vatGroup:id,percentage',
             'itemUom:id,uom_id,conversion_factor',
             'itemUom.uom:id,code,name',
             'lot:id,lot_number,expiry_date',
@@ -86,6 +87,7 @@ readonly class GoodsReceiptLineResponseData
             'track_inventory' => (bool) $item->track_inventory,
             'track_lots' => (bool) $item->track_lots,
             'track_serials' => (bool) $item->track_serials,
+            'vat_percentage' => $item->vatGroup !== null ? (string) $item->vatGroup->percentage : null,
         ];
     }
 }

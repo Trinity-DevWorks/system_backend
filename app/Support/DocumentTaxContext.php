@@ -68,10 +68,14 @@ final class DocumentTaxContext
     }
 
     /**
-     * Same rule as customers: a supplier flagged exempt within its date window is charged no input VAT.
+     * A supplier charges no input VAT when it is not VAT registered, or while flagged exempt (its date window).
      */
     public static function supplierIsExemptOnDate(?Supplier $supplier, string $documentDate): bool
     {
+        // A supplier that is not VAT registered cannot charge VAT.
+        if ($supplier !== null && ! $supplier->is_vat_registered) {
+            return true;
+        }
         if ($supplier === null || ! $supplier->is_exempted) {
             return false;
         }

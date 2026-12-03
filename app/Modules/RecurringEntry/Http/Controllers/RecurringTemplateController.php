@@ -144,7 +144,7 @@ class RecurringTemplateController extends Controller
         }
         $date = Carbon::parse((string) $raw)->startOfDay();
         if ($date->gt($today)) {
-            abort(422, 'The run date cannot be in the future.', ['X-Error-Code' => 'RECURRING_TEMPLATE_INVALID_SCHEDULE']);
+            abort(422, 'The run date cannot be in the future.', ['X-Error-Code' => 'RECURRING_RUN_DATE_FUTURE']);
         }
 
         return $date;

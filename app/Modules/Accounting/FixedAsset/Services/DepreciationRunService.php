@@ -364,6 +364,7 @@ class DepreciationRunService
                 $name = Branch::query()->whereKey($branch)->value('name');
                 abort(422, 'Post depreciation for '.Carbon::parse($previous)->format('Y-m').($name ? ' ('.$name.')' : '').' first.', [
                     'X-Error-Code' => 'DEPRECIATION_PREVIOUS_MONTH_MISSING',
+                    'X-Error-Params' => (string) json_encode(['month' => Carbon::parse($previous)->format('Y-m'), 'branch' => (string) $name]),
                 ]);
             }
         }
@@ -374,7 +375,7 @@ class DepreciationRunService
         $end = Carbon::parse($monthStart)->endOfMonth()->toDateString();
         $closed = CompanySetting::current()->booksClosedThrough();
         if ($closed !== null && $end <= $closed) {
-            abort(422, 'Books are closed through '.$closed.'.', ['X-Error-Code' => 'PERIOD_LOCKED']);
+            abort(422, 'Books are closed through '.$closed.'.', ['X-Error-Code' => 'PERIOD_LOCKED', 'X-Error-Params' => (string) json_encode(['date' => $closed])]);
         }
     }
 

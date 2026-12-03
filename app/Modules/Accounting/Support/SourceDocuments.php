@@ -40,7 +40,6 @@ final class SourceDocuments
         'production' => ['table' => 'productions', 'number' => 'prd_number'],
         'stock_transfer' => ['table' => 'stock_transfers', 'number' => 'transfer_number'],
         'stock_transfer_receipt' => ['table' => 'stock_transfer_receipts', 'number' => 'receipt_number'],
-        'bundle_explosion' => ['table' => 'bundle_explosions', 'number' => 'bex_number'],
         'purchase_order' => ['table' => 'purchase_orders', 'number' => 'po_number'],
         'fixed_asset' => ['table' => 'fixed_assets', 'number' => 'asset_number'],
         'fixed_asset_disposal' => ['table' => 'fixed_assets', 'number' => 'disposal_number'],

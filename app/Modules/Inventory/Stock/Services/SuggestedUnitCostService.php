@@ -93,7 +93,7 @@ class SuggestedUnitCostService
             return null;
         }
 
-        $normalized = Math::money($price);
+        $normalized = Math::unitCost($price);
 
         return bccomp($normalized, '0', Math::MONEY_SCALE) > 0 ? $normalized : null;
     }
@@ -110,7 +110,7 @@ class SuggestedUnitCostService
             return null;
         }
 
-        $cost = Math::money($balance->unit_cost);
+        $cost = Math::unitCost($balance->unit_cost);
 
         return bccomp($cost, '0', Math::MONEY_SCALE) > 0 ? $cost : null;
     }
@@ -123,7 +123,7 @@ class SuggestedUnitCostService
                 ->whereKey($itemUomId)
                 ->first();
             if ($row !== null && $row->cost_price !== null) {
-                $direct = Math::money($row->cost_price);
+                $direct = Math::unitCost($row->cost_price);
                 if (bccomp($direct, '0', Math::MONEY_SCALE) >= 0) {
                     return $direct;
                 }

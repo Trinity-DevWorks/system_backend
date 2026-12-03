@@ -72,6 +72,7 @@ class DocumentNumberSettingService
                     if ($next['start_number'] <= $last) {
                         abort(422, sprintf('The first number for %s must be above %d (already issued).', $type->value, $last), [
                             'X-Error-Code' => 'DOCUMENT_NUMBER_START_TOO_LOW',
+                            'X-Error-Params' => (string) json_encode(['last' => $last]),
                         ]);
                     }
                 }

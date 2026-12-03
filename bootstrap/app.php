@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Middleware\CheckCentralPermission;
+use App\Http\Middleware\CheckLookupAccess;
 use App\Http\Middleware\CheckPermission;
 use App\Http\Middleware\EnsureModule;
 use App\Http\Middleware\EnsureTenantActive;
@@ -70,6 +71,7 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->alias([
             'check.permission' => CheckPermission::class,
             'check.central.permission' => CheckCentralPermission::class,
+            'check.lookup' => CheckLookupAccess::class,
             'ensure.module' => EnsureModule::class,
             'ensure.tenant.active' => EnsureTenantActive::class,
             'ensure.tenant.not-maintenance' => EnsureTenantNotInMaintenance::class,
@@ -135,7 +137,8 @@ return Application::configure(basePath: dirname(__DIR__))
 
         $exceptions->render(function (QueryException $e, Request $request) use ($wantsEnvelope) {
             if ($wantsEnvelope($request)) {
-                return QueryExceptionMapper::tryForeignKeyViolationResponse($e);
+                return QueryExceptionMapper::tryInvalidValueResponse($e)
+                    ?? QueryExceptionMapper::tryForeignKeyViolationResponse($e);
             }
         });
 

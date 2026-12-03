@@ -66,7 +66,6 @@ use App\Modules\Inventory\ScaleBarcode\Http\Controllers\ScaleExportTemplateContr
 use App\Modules\Inventory\ScaleBarcode\Http\Controllers\ScaleLabelController;
 use App\Modules\Inventory\ScaleBarcode\Http\Controllers\ScaleLabelTemplateController;
 use App\Modules\Inventory\ScaleBarcode\Http\Controllers\ScalePluController;
-use App\Modules\Inventory\Stock\Http\Controllers\BundleExplosionController;
 use App\Modules\Inventory\Stock\Http\Controllers\InventoryLotController;
 use App\Modules\Inventory\Stock\Http\Controllers\InventorySerialController;
 use App\Modules\Inventory\Stock\Http\Controllers\ItemWarehouseReplenishmentController;
@@ -83,6 +82,7 @@ use App\Modules\Inventory\Stock\Http\Controllers\StockTransferController;
 use App\Modules\Inventory\Stock\Http\Controllers\SuggestedUnitCostController;
 use App\Modules\Inventory\UnitGroup\Http\Controllers\UnitGroupController;
 use App\Modules\Inventory\UnitOfMeasurement\Http\Controllers\UnitOfMeasurementController;
+use App\Modules\Lookup\Http\Controllers\LookupController;
 use App\Modules\Notification\Http\Controllers\NotificationController;
 use App\Modules\PaymentMethod\Http\Controllers\PaymentMethodController;
 use App\Modules\PaymentTerm\Http\Controllers\PaymentTermController;
@@ -245,8 +245,8 @@ Route::middleware([
             Route::get('tenant/subscription', SubscriptionController::class)
                 ->middleware('check.permission:subscription,view');
 
-            Route::get('company-profile', [CompanyProfileController::class, 'show'])
-                ->middleware('check.permission:company_profile,view');
+            // The header shows the company name and logo to everyone signed in.
+            Route::get('company-profile', [CompanyProfileController::class, 'show']);
             Route::put('company-profile', [CompanyProfileController::class, 'update'])
                 ->middleware('check.permission:company_profile,edit');
 
@@ -256,6 +256,9 @@ Route::middleware([
                 ->middlewareFor(['update'], ['check.permission:branches,edit'])
                 ->middlewareFor(['destroy'], ['check.permission:branches,delete']);
             Route::get('company-settings', [CompanySettingController::class, 'show']);
+            // Dropdown rows for forms: LookupController decides who may read which.
+            Route::get('lookups/{lookup}', [LookupController::class, 'show'])->where('lookup', '[a-z-]+');
+            Route::get('lookups/{lookup}/{id}', [LookupController::class, 'show'])->where('lookup', '[a-z-]+')->whereUuid('id');
             Route::get('document-number-settings', [DocumentNumberSettingController::class, 'index'])
                 ->middleware('check.permission:document_numbering,view');
             Route::put('document-number-settings', [DocumentNumberSettingController::class, 'update'])
@@ -481,7 +484,7 @@ Route::middleware([
                 ->middleware('check.permission:stock,view');
             Route::get('stock/movements', [StockMovementController::class, 'index'])
                 ->middleware('check.permission:stock,view');
-            Route::get('stock/movements/{stock_movement}', [StockMovementController::class, 'show'])
+            Route::get('stock/movements/{stock_movement}', [StockMovementController::class, 'show'])->whereNumber('stock_movement')
                 ->middleware('check.permission:stock,view');
 
             Route::get('stock/purchasing-alerts/summary', [PurchasingAlertController::class, 'summary'])
@@ -638,23 +641,6 @@ Route::middleware([
             Route::post('stock/productions/{production}/reverse', [ProductionController::class, 'reverse'])
                 ->middleware('check.permission:stock,reverse');
 
-            Route::get('stock/bundle-explosions', [BundleExplosionController::class, 'index'])
-                ->middleware('check.permission:stock,view');
-            Route::post('stock/bundle-explosions', [BundleExplosionController::class, 'store'])
-                ->middleware('check.permission:stock,add');
-            Route::get('stock/bundle-explosions/{bundle_explosion}', [BundleExplosionController::class, 'show'])
-                ->middleware('check.permission:stock,view');
-            Route::put('stock/bundle-explosions/{bundle_explosion}', [BundleExplosionController::class, 'update'])
-                ->middleware('check.permission:stock,edit');
-            Route::delete('stock/bundle-explosions/{bundle_explosion}', [BundleExplosionController::class, 'destroy'])
-                ->middleware('check.permission:stock,delete');
-            Route::put('stock/bundle-explosions/{bundle_explosion}/lines/sync', [BundleExplosionController::class, 'syncLines'])
-                ->middleware('check.permission:stock,edit');
-            Route::post('stock/bundle-explosions/{bundle_explosion}/post', [BundleExplosionController::class, 'post'])
-                ->middleware('check.permission:stock,edit');
-            Route::post('stock/bundle-explosions/{bundle_explosion}/reverse', [BundleExplosionController::class, 'reverse'])
-                ->middleware('check.permission:stock,reverse');
-
             Route::get('stock/stock-counts', [StockCountController::class, 'index'])
                 ->middleware('check.permission:stock,view');
             Route::post('stock/stock-counts', [StockCountController::class, 'store'])
@@ -692,7 +678,7 @@ Route::middleware([
                 ->middleware('check.permission:items,view');
 
             Route::get('items/{item}/item-uoms', [ItemUomController::class, 'index'])
-                ->middleware('check.permission:items,view');
+                ->middleware('check.lookup:items');
             Route::post('items/{item}/item-uoms', [ItemUomController::class, 'store'])
                 ->middleware('check.permission:items,edit');
             Route::put('items/{item}/item-uoms/{item_uom}', [ItemUomController::class, 'update'])
@@ -728,7 +714,7 @@ Route::middleware([
             Route::post('items/{item}/variants/generate', [ItemVariantController::class, 'generate'])
                 ->middleware('check.permission:items,edit');
             Route::get('items/lookup-by-barcode', [ItemBarcodeController::class, 'lookup'])
-                ->middleware('check.permission:items,view');
+                ->middleware('check.lookup:items');
             Route::post('scale-barcode-formats/test', [ScaleBarcodeFormatController::class, 'test'])
                 ->middleware('check.permission:scale_barcode_formats,view');
             Route::apiResource('scale-barcode-formats', ScaleBarcodeFormatController::class)
@@ -769,7 +755,7 @@ Route::middleware([
             Route::get('items/plu-check', [ScalePluController::class, 'check'])
                 ->middleware('check.permission:items,view');
             Route::get('items/{item}/invoice-line-setup', [ItemController::class, 'invoiceLineSetup'])
-                ->middleware('check.permission:items,view');
+                ->middleware('check.lookup:items');
             Route::get('items/{item}/barcodes', [ItemBarcodeController::class, 'index'])
                 ->middleware('check.permission:items,view');
             Route::post('items/{item}/barcodes', [ItemBarcodeController::class, 'store'])
