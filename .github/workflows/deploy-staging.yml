@@ -1,10 +1,15 @@
-# Manual deploy scaffolding — no live host wired yet (Option B).
-# When a staging host exists: add secrets, push images, and SSH/registry steps.
+# Staging: every push to the `staging` branch runs the full CI, then (only if it passes)
+# builds the API image and pushes it to GitHub Container Registry:
+#   ghcr.io/<owner>/system_backend:staging       (what the staging server runs)
+#   ghcr.io/<owner>/system_backend:sha-<commit>   (pin / roll back)
 #
-# Ref: Trinity-DevWorks/Issues#29
-name: Deploy staging (stub)
+# Then the deploy job SSHes into the server, which runs deploy/scripts/update.sh
+# (backup -> download images -> restart). See deploy/README.md.
+name: Deploy staging
 
 on:
+  push:
+    branches: [staging]
   workflow_dispatch:
 
 concurrency:
@@ -15,28 +20,126 @@ permissions:
   contents: read
 
 jobs:
-  validate-compose:
-    name: Validate Docker Compose
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  image:
+    name: Build and push API image
+    needs: ci
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
-      - name: Validate compose file
-        run: docker compose -f docker-compose.yml config
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build API image
-        run: docker compose build app
+      - name: Image name and tags
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/system_backend
+          tags: |
+            type=raw,value=staging
+            type=sha,prefix=sha-
 
-      # Future (Option C):
-      # - docker login / push to registry
-      # - migrate central DB
-      # - restart app + queue on host
-      # - smoke-test /health
-      - name: Stub note
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # Same idea as the old binbot pipeline (SSH into the server after the image is pushed),
+  # but the key can only run deploy/scripts/deploy-hook.sh (forced command on the server),
+  # the server's host key is pinned, and update.sh takes a backup before restarting.
+  deploy:
+    name: Deploy to staging server
+    needs: image
+    runs-on: ubuntu-latest
+    environment: staging
+    # One deploy at a time in this repo (never cancel a running update).
+    # Backend + frontend at the same moment: update.sh on the server makes the second wait.
+    concurrency:
+      group: staging-server
+      cancel-in-progress: false
+    steps:
+      - name: Run update on the server
+        env:
+          HOST: ${{ vars.STAGING_HOST }}
+          SSH_KEY: ${{ secrets.STAGING_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.STAGING_SSH_KNOWN_HOSTS }}
         run: |
-          echo "Compose validated and API image built."
-          echo "No remote deploy target configured yet (Option B)."
+          if [ -z "$HOST" ] || [ -z "$SSH_KEY" ] || [ -z "$KNOWN_HOSTS" ]; then
+            echo "::error::Set variable STAGING_HOST and secrets STAGING_SSH_KEY, STAGING_SSH_KNOWN_HOSTS in Settings -> Environments -> staging"
+            exit 1
+          fi
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+              -o ServerAliveInterval=30 ubuntu@"$HOST" deploy
+
+  # Email after every run, like the old binbot project, but:
+  # - "succeeded" is sent only when the server confirmed every service healthy (update.sh --wait)
+  # - a failure in any stage (tests, image build, deploy) is reported, naming that stage
+  # Settings: repo Settings -> Secrets and variables -> Actions (see system_backend deploy/README.md).
+  # No MAIL_TO variable = no email. A mail problem never turns the run red.
+  notify:
+    name: Email result
+    needs: [ci, image, deploy]
+    if: ${{ always() && !cancelled() && vars.MAIL_TO != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Work out the result
+        id: result
+        env:
+          CI: ${{ needs.ci.result }}
+          IMAGE: ${{ needs.image.result }}
+          DEPLOY: ${{ needs.deploy.result }}
+        run: |
+          if [ "$DEPLOY" = success ]; then
+            echo "icon=✅" >> "$GITHUB_OUTPUT"; echo "status=succeeded" >> "$GITHUB_OUTPUT"
+            echo "detail=The new version is live on staging and every service passed its health check." >> "$GITHUB_OUTPUT"
+          else
+            if [ "$CI" != success ]; then stage="Tests (CI)"
+            elif [ "$IMAGE" != success ]; then stage="Image build"
+            else stage="Deploy to server (the old version keeps running, or a service is unhealthy)"; fi
+            echo "icon=❌" >> "$GITHUB_OUTPUT"; echo "status=FAILED" >> "$GITHUB_OUTPUT"
+            echo "detail=Failed at: $stage" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Send email
+        continue-on-error: true
+        uses: dawidd6/action-send-mail@27bf7a883db6de205849f760badd38a1a3ce0dd0 # v24
+        with:
+          server_address: ${{ vars.SMTP_SERVER }}
+          server_port: ${{ vars.SMTP_PORT }}
+          secure: ${{ vars.SMTP_PORT == '465' }}
+          username: ${{ vars.SMTP_USERNAME }}
+          password: ${{ secrets.SMTP_PASSWORD }}
+          from: Staging deploy <${{ vars.SMTP_USERNAME }}>
+          to: ${{ vars.MAIL_TO }}
+          subject: "${{ steps.result.outputs.icon }} Staging deploy ${{ steps.result.outputs.status }} • ${{ github.event.repository.name }}"
+          html_body: |
+            <h3>${{ steps.result.outputs.icon }} Staging deploy ${{ steps.result.outputs.status }}</h3>
+            <p>${{ steps.result.outputs.detail }}</p>
+            <p><b>Repo:</b> ${{ github.repository }}<br>
+            <b>Commit:</b> <code>${{ github.sha }}</code> by ${{ github.actor }}<br>
+            <b>Site:</b> <a href="https://13-62-92-57.sslip.io">13-62-92-57.sslip.io</a></p>
+            <p><a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">Open the run log</a></p>

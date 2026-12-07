@@ -29,6 +29,13 @@ return [
     'env' => env('APP_ENV', 'production'),
 
     /*
+    | Which server this is: local, staging or production. Separate from APP_ENV (servers run
+    | APP_ENV=production for safe defaults). Destructive tools such as `staging:reset` only run
+    | on local or staging. Servers set it in deploy/.env (DEPLOY_ENV); missing = production.
+    */
+    'deploy_env' => env('DEPLOY_ENV', env('APP_ENV') === 'local' ? 'local' : 'production'),
+
+    /*
     |--------------------------------------------------------------------------
     | Application Debug Mode
     |--------------------------------------------------------------------------

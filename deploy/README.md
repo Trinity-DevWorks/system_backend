@@ -1,7 +1,14 @@
-# Production deployment (Amazon Lightsail, one server)
+# Staging deployment (Amazon Lightsail, one server, images from GitHub Actions)
 
-One Ubuntu server runs the whole stack with Docker Compose. Only **Caddy** is open to the
-internet; it handles HTTPS and routes:
+```
+merge into `staging` ─► GitHub Actions: CI (tests) ─► build image ─► ghcr.io (GitHub Container Registry)
+                                                         │
+                                  deploy job: SSH ─► server: deploy-hook.sh ─► update.sh
+                                                     (backup ─► download images ─► restart)
+```
+
+The server never builds: it only runs Docker images. Only **Caddy** is open to the internet;
+it handles HTTPS and routes:
 
 | Path | Goes to |
 |---|---|
@@ -9,97 +16,139 @@ internet; it handles HTTPS and routes:
 | `/app/*` | Reverb websockets (live updates) |
 | everything else | Next.js frontend |
 
-Addresses: main site `https://<DOMAIN>`, tenants `https://<tenant>.<DOMAIN>`.
-Until there is a real domain, `<DOMAIN>` is the server IP on **sslip.io**: static IP
-`13.48.10.20` → `13-48-10-20.sslip.io` (no DNS setup needed).
+Staging server: Lightsail `erp-server` (2 GB, eu-north-1), static IP `13.62.92.57`.
+Addresses: `https://13-62-92-57.sslip.io`, tenants `https://<tenant>.13-62-92-57.sslip.io`
+(sslip.io turns the IP into a hostname; no DNS setup needed).
 
 HTTPS certificates are issued **on demand** per hostname by Let's Encrypt, only after Laravel
 confirms the hostname is the main domain or a registered tenant (`/api/internal/tls-check`).
 The first visit to a new tenant takes a few seconds longer while its certificate is issued.
 
-Files here: `docker-compose.prod.yml`, `Caddyfile`, `scripts/` (setup, env, update, backup).
-
 ---
 
-## 1. Create the server (Lightsail console or CLI, Region eu-north-1)
+## A. GitHub (once)
 
-- Instance: **Ubuntu 24.04**, **4 GB RAM / 2 vCPU** plan, your SSH key pair.
-- **Static IP**: create one and attach it (the sslip.io address is built from it).
-- Networking (firewall): allow **22, 80, 443** only.
-- Snapshots: turn on **automatic daily snapshots**.
+1. **Branch**: create `staging` in both repos (`system_backend`, `system_frontend`).
+2. **Frontend environment**: `system_frontend` → Settings → Environments → New environment
+   `staging` → add **variables** (not secrets):
+   - `STAGING_DOMAIN` = `13-62-92-57.sslip.io`
+   - `REVERB_APP_KEY` = the Reverb key (same value goes into the server `.env`, step C)
+3. **Protect branches** (Settings → Rules → Rulesets): `main` and `staging` — require a pull
+   request and passing CI.
+4. Push to `staging` → Actions tab → "Deploy staging" must finish green in both repos.
+   The images appear under the organization's **Packages**.
 
-## 2. Prepare the server
+## B. Server access to the code and images (once)
 
-```bash
-ssh ubuntu@<STATIC_IP>
-# copy scripts/server-setup.sh up first (scp) or paste it, then:
-sudo bash server-setup.sh
-exit   # log in again so the docker group applies
-```
-
-## 3. Get the code (GitHub deploy keys)
-
-The repos are private. On the server create one read-only key per repo:
+**Deploy folder** (compose, Caddyfile, scripts) comes from the backend repo with a read-only
+deploy key. On the server:
 
 ```bash
 ssh-keygen -t ed25519 -N "" -f ~/.ssh/backend_deploy
-ssh-keygen -t ed25519 -N "" -f ~/.ssh/frontend_deploy
-cat ~/.ssh/backend_deploy.pub ~/.ssh/frontend_deploy.pub
-```
-
-Add each public key in GitHub → repo → Settings → Deploy keys (read-only), then:
-
-```bash
+cat ~/.ssh/backend_deploy.pub     # GitHub: system_backend → Settings → Deploy keys → Add (read-only)
 cat >> ~/.ssh/config <<'EOF'
 Host github-backend
   HostName github.com
+  User git
   IdentityFile ~/.ssh/backend_deploy
-Host github-frontend
-  HostName github.com
-  IdentityFile ~/.ssh/frontend_deploy
+  IdentitiesOnly yes
 EOF
-git clone -b <branch> git@github-backend:Trinity-DevWorks/system_backend.git  /opt/erp/backend
-git clone -b <branch> git@github-frontend:Trinity-DevWorks/system_frontend.git /opt/erp/frontend
+git clone -b staging git@github-backend:Trinity-DevWorks/system_backend.git /opt/erp/backend
 chmod +x /opt/erp/backend/deploy/scripts/*.sh
 ```
 
-## 4. Configure and start
+**Images**: private GHCR images need a login. Create a GitHub **classic** personal access
+token with only the `read:packages` scope (GitHub → Settings → Developer settings), then:
+
+```bash
+docker login ghcr.io -u <github-username>    # paste the token as the password
+```
+
+## B2. Automatic deploys (once)
+
+After each image is pushed, the `deploy` job SSHes into the server with its **own** key. On the
+server that key is locked to `deploy-hook.sh` (forced command + `restrict`): it cannot open a
+shell, run other commands or forward ports. Two pipelines finishing together are queued
+(a lock in `update.sh` makes the second one wait for the first).
+
+1. On your PC: `ssh-keygen -t ed25519 -N "" -C github-deploy -f github_deploy`
+2. On the server, append to `~/.ssh/authorized_keys` (one line):
+   `command="bash /opt/erp/backend/deploy/scripts/deploy-hook.sh",restrict <contents of github_deploy.pub>`
+3. Server host key: `ssh-keyscan -t ed25519 13.62.92.57` (check its fingerprint against
+   `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server).
+4. In **both** repos → Settings → Environments → `staging`:
+   - variable `STAGING_HOST` = `13.62.92.57`
+   - secret `STAGING_SSH_KEY` = contents of `github_deploy` (private key)
+   - secret `STAGING_SSH_KNOWN_HOSTS` = the `ssh-keyscan` line
+5. Delete the local `github_deploy` files. Revoke: remove the line from `authorized_keys`.
+
+Log of every automatic deploy: `/opt/erp/deploy.log` (also shown in the Actions run).
+
+### Email after every deploy
+
+Each "Deploy staging" run ends with one email: **succeeded** (only after the server confirmed
+every service healthy) or **FAILED** with the stage that broke (tests, image build, deploy).
+With Gmail (needs 2-step verification; create an **app password** at
+myaccount.google.com/apppasswords), in **both** repos:
+
+```powershell
+gh variable set SMTP_SERVER   --repo Trinity-DevWorks/system_backend --body smtp.gmail.com
+gh variable set SMTP_PORT     --repo Trinity-DevWorks/system_backend --body 465
+gh variable set SMTP_USERNAME --repo Trinity-DevWorks/system_backend --body you@gmail.com
+gh variable set MAIL_TO       --repo Trinity-DevWorks/system_backend --body "you@gmail.com,friend@example.com"
+gh secret   set SMTP_PASSWORD --repo Trinity-DevWorks/system_backend   # paste the app password when asked
+```
+
+(repeat with `system_frontend`). No `MAIL_TO` = no email. A mail error never fails the deploy.
+
+## C. Configure and start
 
 ```bash
 cd /opt/erp/backend/deploy
-./scripts/init-env.sh 13-48-10-20.sslip.io you@example.com   # your static IP, dashes
+./scripts/init-env.sh 13-62-92-57.sslip.io you@example.com <REVERB_APP_KEY>
 cat .env    # save a copy in your password manager (needed to restore backups)
-docker compose -f docker-compose.prod.yml up -d --build      # first build ~10-15 min
-docker compose -f docker-compose.prod.yml ps                 # all "healthy"/"running"
+./scripts/update.sh                       # downloads images, starts everything
+docker compose -f docker-compose.prod.yml ps   # all "healthy"/"running"
 ```
 
 Migrations run automatically when the `app` container starts.
 
-## 5. First data — do NOT run `db:seed`
+## D. First data — do NOT run `db:seed`
 
-`db:seed` creates a super admin `test@example.com` / `password` and a demo tenant. Instead:
+`db:seed` creates a super admin `test@example.com` / `password` and a demo tenant fixed to
+`tenant.localhost`. Instead (each script asks its questions; passwords are never shown or logged):
 
 ```bash
 docker compose -f docker-compose.prod.yml exec app php artisan db:seed --class=ModuleSeeder --force
-
-read -rp "Admin email: " ADMIN_EMAIL; read -rsp "Admin password: " ADMIN_PASSWORD; echo
-docker compose -f docker-compose.prod.yml exec -T -e ADMIN_EMAIL -e ADMIN_PASSWORD app php artisan tinker --execute='
-$u = App\Models\User::firstOrCreate(["email" => getenv("ADMIN_EMAIL")], ["name" => "Admin", "password" => getenv("ADMIN_PASSWORD"), "is_active" => true]);
-$u->forceFill(["is_super_admin" => true])->save(); echo "super admin ready\n";'
+./scripts/create-admin.sh     # platform super admin (central API)
+./scripts/create-tenant.sh    # a company: name, subdomain, owner email + password, all modules? (Y)
 ```
 
-Open `https://<DOMAIN>`, sign in as that admin, create a tenant with domain
-`<tenant>.<DOMAIN>` (letters, digits and hyphens only — no underscores: certificates
-don't allow them in hostnames). Then open `https://<tenant>.<DOMAIN>`.
+The company opens at `https://<subdomain>.13-62-92-57.sslip.io` (subdomain: letters, digits,
+hyphens — no underscores: certificates don't allow them). Its owner signs in there.
+
+### Start over (staging only)
+
+```bash
+./scripts/reset-staging.sh    # type RESET: backup, drop every company, rebuild empty DB, clear Redis
+./scripts/create-admin.sh
+./scripts/create-tenant.sh
+```
+
+It refuses to run unless `.env` has `DEPLOY_ENV=staging`. Never change things inside a running
+container (e.g. `composer require`): containers are replaced on every update. Code and packages
+change through Git → GitHub Actions → new image.
 
 ## Everyday
 
-| Task | Command (in `/opt/erp/backend/deploy`) |
+| Task | How |
 |---|---|
-| Deploy new code | `./scripts/update.sh` (backs up first) |
+| Ship a change to staging | merge a PR into `staging` → "Deploy staging" tests, builds and deploys by itself |
+| Deploy again without a change | Actions → Deploy staging → Run workflow (or on the server `./scripts/update.sh`) |
+| Roll back | `.env`: `IMAGE_TAG=sha-<commit>` → `./scripts/update.sh` (DB changes: restore the pre-update backup). Set it back to `staging` afterwards, or automatic deploys keep running the pinned version |
 | Logs | `docker compose -f docker-compose.prod.yml logs -f --tail=100 app` |
 | Status | `docker compose -f docker-compose.prod.yml ps` |
-| Backup now | `./scripts/backup.sh` (also nightly 03:30 UTC, kept 14 days) |
+| Backup now | `./scripts/backup.sh` (also nightly 03:30 UTC, kept 14 days; Lightsail snapshot 04:00 UTC) |
 
 ### Restore a backup
 
@@ -110,17 +159,21 @@ docker run --rm -v erp_app_storage:/data -v /opt/erp/backups:/b alpine sh -c 'cd
 docker compose -f docker-compose.prod.yml up -d
 ```
 
-For a full disaster (server gone): create a new instance from the latest Lightsail snapshot.
+Server gone: create a new instance from the latest Lightsail snapshot, attach the static IP.
 
-## Moving to a real domain later
+## Memory (2 GB server)
 
-1. DNS: `A` record for `mysite.com` and `*.mysite.com` → the static IP.
-2. In `.env` set `DOMAIN=mysite.com`, then `docker compose -f docker-compose.prod.yml up -d --build`
-   (the frontend is rebuilt because the domain is baked in at build time).
-3. Update each tenant's domain row to `<tenant>.mysite.com`.
+The whole stack uses about 1–1.4 GB; a 2 GB swap file covers peaks. PHP-FPM allows up to 20
+workers (`docker/php/zz-fpm.conf`) — fine for staging traffic; if `free -h` shows swap in
+constant use, lower `pm.max_children` or move to the 4 GB plan.
 
-## Email (optional, later)
+## Later: production
+
+A second server, its own GitHub environment (`production`) and image tag, built from `main`,
+preferably on a real domain (`A` records for `mysite.com` and `*.mysite.com` → its static IP).
+
+## Email (optional)
 
 Amazon SES SMTP: verify the sender, create SMTP credentials, put `MAIL_MAILER=smtp` and the
-`MAIL_*` values in `.env`, then `up -d`. New SES accounts can only send to verified
-addresses until production access is approved.
+`MAIL_*` values in `.env`, then `docker compose -f docker-compose.prod.yml up -d`. New SES
+accounts can only send to verified addresses until production access is approved.
