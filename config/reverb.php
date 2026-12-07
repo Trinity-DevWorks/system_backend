@@ -82,7 +82,10 @@ return [
                     'scheme' => env('REVERB_SCHEME', 'https'),
                     'useTLS' => env('REVERB_SCHEME', 'https') === 'https',
                 ],
-                'allowed_origins' => ['*'],
+                // Production: only pages on the root domain and its tenant subdomains may connect.
+                'allowed_origins' => env('CORS_ROOT_DOMAIN')
+                    ? [env('CORS_ROOT_DOMAIN'), '*.'.env('CORS_ROOT_DOMAIN')]
+                    : ['*'],
                 'ping_interval' => env('REVERB_APP_PING_INTERVAL', 60),
                 'activity_timeout' => env('REVERB_APP_ACTIVITY_TIMEOUT', 30),
                 'max_connections' => env('REVERB_APP_MAX_CONNECTIONS'),

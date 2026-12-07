@@ -16,6 +16,7 @@ yarn-error.log
 .dockerignore
 Dockerfile
 docker-compose*.yml
+deploy
 docs
 tests
 phpunit.xml
