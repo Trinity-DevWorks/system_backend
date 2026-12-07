@@ -30,6 +30,7 @@ use App\Modules\Accounting\Models\AccountMapping;
 use App\Modules\Accounting\Models\FiscalYear;
 use App\Modules\Accounting\Models\JournalEntry;
 use App\Modules\Branch\Models\Branch;
+use App\Modules\Branch\Services\BranchContextService;
 use App\Modules\Brand\Models\Brand;
 use App\Modules\Category\Models\Category;
 use App\Modules\CompanyProfile\Models\CompanyProfile;
@@ -115,13 +116,18 @@ use App\Modules\Treasury\Models\TreasuryTransfer;
 use App\Modules\VatGroup\Models\VatGroup;
 use App\Modules\Warehouse\Models\Warehouse;
 use App\Services\Central\SystemHealthService;
+use App\Services\PermissionService;
 use App\Services\UserSessionService;
 use App\Services\VirusScanning\ClamAvVirusScanner;
 use App\Services\VirusScanning\NullVirusScanner;
+use App\Support\RbacCacheVersion;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Foundation\Http\Events\RequestHandled;
 use Illuminate\Http\Request;
+use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
@@ -144,12 +150,30 @@ class AppServiceProvider extends ServiceProvider
     }
 
     /**
+     * Branch access and permission matrices are kept in memory for one request (see BranchContextService).
+     * Clear them between requests and between queued jobs, so a long-running worker never reuses another
+     * request's or tenant's answers.
+     */
+    private function flushRequestMemosBetweenRequestsAndJobs(): void
+    {
+        $flush = static function (): void {
+            BranchContextService::flushMemo();
+            PermissionService::flushMemo();
+            RbacCacheVersion::resetPending();
+        };
+
+        Event::listen(RequestHandled::class, $flush);
+        Event::listen(JobProcessing::class, $flush);
+    }
+
+    /**
      * Bootstrap any application services.
      */
     public function boot(): void
     {
         $this->configureLoginRateLimiting();
         $this->configurePasswordResetRateLimiting();
+        $this->flushRequestMemosBetweenRequestsAndJobs();
 
         // System health: when the queue worker last finished a job (central System health page).
         Queue::after(fn () => Cache::forever(SystemHealthService::QUEUE_LAST_PROCESSED_KEY, time()));

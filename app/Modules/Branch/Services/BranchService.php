@@ -12,6 +12,7 @@ use App\Modules\Notification\Services\DomainNotificationPublisher;
 use App\Modules\Rbac\Models\Role;
 use App\Services\PlanLimitService;
 use App\Support\ListPagination;
+use App\Support\RbacCacheVersion;
 use App\Support\TenantReferenceCache;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -110,6 +111,7 @@ class BranchService
         $user->branches()->syncWithoutDetaching([
             $defaultId => ['role_id' => $roleId],
         ]);
+        RbacCacheVersion::bumpUser($user->id);
 
         if (! $alreadyAssigned) {
             $branch = Branch::query()->find($defaultId);
@@ -140,6 +142,7 @@ class BranchService
 
             $created = Branch::query()->create($payload);
             TenantReferenceCache::forget(self::CACHE_LIST);
+            RbacCacheVersion::bumpAll(); // branch lists and access change for everyone
 
             return $created->load('manager:id,name');
         });
@@ -166,6 +169,7 @@ class BranchService
 
             $branch->update($data->toArray());
             TenantReferenceCache::forget(self::CACHE_LIST);
+            RbacCacheVersion::bumpAll(); // name, active or default may have changed
 
             return $branch->refresh()->load('manager:id,name');
         });
@@ -199,6 +203,7 @@ class BranchService
 
         $branch->delete();
         TenantReferenceCache::forget(self::CACHE_LIST);
+        RbacCacheVersion::bumpAll();
     }
 
     private function enforceSingleDefault(BranchData $data, ?int $exceptBranchId = null): void
