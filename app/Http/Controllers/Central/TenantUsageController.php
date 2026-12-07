@@ -42,7 +42,8 @@ class TenantUsageController extends Controller
     /** Recalculates every tenant now (also done hourly by `tenants:refresh-usage`). */
     public function refreshAll(): JsonResponse
     {
-        return ApiResponse::success($this->usage->refreshAll(), 'Tenant usage refreshed.');
+        // Queued per tenant; the Usage page shows the new numbers as the jobs finish.
+        return ApiResponse::success(['queued' => $this->usage->queueAll()], 'Tenant usage recalculation queued.');
     }
 
     public function refresh(string $tenant): JsonResponse

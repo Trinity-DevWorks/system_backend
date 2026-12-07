@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Central;
 
 use App\Enums\TenantStatus;
+use App\Jobs\Central\RefreshTenantUsageJob;
 use App\Models\Attachment;
 use App\Models\Audit;
 use App\Models\Central\TenantUsageSnapshot;
@@ -72,7 +73,22 @@ final class TenantUsageService
     }
 
     /**
-     * Refreshes every tenant; one broken tenant schema does not stop the others.
+     * Queues one refresh per tenant (hourly, and "Recalculate all"): tenants are counted in
+     * parallel by the queue workers and one broken tenant does not stop the others.
+     */
+    public function queueAll(): int
+    {
+        $count = 0;
+        Tenant::query()->orderBy('id')->pluck('id')->each(function ($id) use (&$count): void {
+            RefreshTenantUsageJob::dispatch((string) $id);
+            $count++;
+        });
+
+        return $count;
+    }
+
+    /**
+     * Refreshes every tenant in this process (`tenants:refresh-usage --sync`, e.g. without a queue worker).
      *
      * @return array{refreshed: int, failed: list<string>}
      */

@@ -36,8 +36,10 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withSchedule(function (Schedule $schedule): void {
-        // Nightly retention purge for tenant audit logs (see audits:prune in routes/console.php).
-        $schedule->command('audits:prune')->dailyAt('02:30')->withoutOverlapping();
+        // Nightly retention purge for the central and tenant audit logs (see audits:prune in routes/console.php).
+        $schedule->command('audits:prune')->dailyAt('02:30')->withoutOverlapping()->onOneServer();
+        // Read rows of long-ended announcements.
+        $schedule->command('announcements:prune')->dailyAt('02:40')->withoutOverlapping()->onOneServer();
         // Remove expired read inbox rows while preserving unread notifications.
         $schedule->command('notifications:prune')->dailyAt('02:45')->withoutOverlapping();
         // Daily low-stock / purchasing-alert digest emails + in-app notifications (Phase 1).
@@ -50,12 +52,14 @@ return Application::configure(basePath: dirname(__DIR__))
         $schedule->command('tenants:refresh-usage')->hourly()->withoutOverlapping()->onOneServer();
         // Suspend tenants whose subscription end date has passed (central plans).
         $schedule->command('tenants:expire-subscriptions')->dailyAt('00:10')->withoutOverlapping()->onOneServer();
-        // Remove expired and idle sign-ins (Active sessions).
         // System health email alerts. No overlap lock on purpose: the lock lives in Redis, and Redis
         // being down is one of the things this reports.
         $schedule->command('system-health:alerts')->everyFiveMinutes();
         // Email copies of announcements that start later.
         $schedule->command('announcements:send-emails')->everyMinute()->withoutOverlapping()->onOneServer();
+        // Push maintenance / announcement start and end times to open tenant apps (Reverb).
+        $schedule->command('platform:status-tick')->everyMinute()->withoutOverlapping()->onOneServer();
+        // Remove expired and idle sign-ins (Active sessions).
         $schedule->command('sessions:prune')->dailyAt('03:30')->withoutOverlapping()->onOneServer();
         // System health: proves the scheduler is running (read by the central System health page).
         $schedule->call(fn () => Cache::forever(SystemHealthService::SCHEDULER_HEARTBEAT_KEY, time()))

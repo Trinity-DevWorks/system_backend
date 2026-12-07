@@ -12,7 +12,8 @@ use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 
 /**
- * Emails a central announcement to the users it targets (once, when it goes live).
+ * Emails a central announcement to the users it targets (once, when it goes live): queues one
+ * {@see SendAnnouncementTenantEmailsJob} per target tenant, which queues small batches.
  * Not retried: a second run would email people twice.
  */
 class SendAnnouncementEmailsJob implements ShouldQueue
@@ -23,7 +24,7 @@ class SendAnnouncementEmailsJob implements ShouldQueue
 
     public int $tries = 1;
 
-    public int $timeout = 1800;
+    public int $timeout = 80;
 
     public function __construct(public readonly int $announcementId) {}
 
@@ -34,6 +35,6 @@ class SendAnnouncementEmailsJob implements ShouldQueue
             return;
         }
 
-        $announcements->sendEmails($announcement);
+        $announcements->fanOutEmails($announcement);
     }
 }

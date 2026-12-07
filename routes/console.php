@@ -5,6 +5,7 @@ use App\Jobs\BootstrapTenantItemTypes;
 use App\Jobs\BootstrapTenantRbac;
 use App\Jobs\BootstrapTenantUnitCatalog;
 use App\Jobs\BootstrapTenantWalkInCustomer;
+use App\Jobs\Central\PruneTenantDataJob;
 use App\Jobs\SyncCentralRbac;
 use App\Models\Tenant;
 use App\Models\User;
@@ -24,6 +25,7 @@ use App\Modules\RecurringEntry\Models\RecurringTemplate;
 use App\Modules\RecurringEntry\Services\RecurringGenerationService;
 use App\Services\Central\AnnouncementService;
 use App\Services\Central\PlanService;
+use App\Services\Central\PlatformStatusBroadcaster;
 use App\Services\Central\SystemHealthAlertService;
 use App\Services\Central\TenantSubscriptionService;
 use App\Services\Central\TenantUsageService;
@@ -179,14 +181,20 @@ Artisan::command('central:sync-plans', function () {
     $this->info("Every tenant has a plan (default: {$plan->name}).");
 })->purpose('Sync the module catalog and give tenants without a plan the default plan');
 
-Artisan::command('tenants:refresh-usage', function () {
-    $result = app(TenantUsageService::class)->refreshAll();
+Artisan::command('tenants:refresh-usage {--sync : Count every tenant in this process instead of queueing one job per tenant}', function () {
+    $usage = app(TenantUsageService::class);
+    if (! $this->option('sync')) {
+        $this->info('Queued usage refresh for '.$usage->queueAll().' tenant(s).');
 
+        return;
+    }
+
+    $result = $usage->refreshAll();
     $this->info("Refreshed usage for {$result['refreshed']} tenant(s).");
     if ($result['failed'] !== []) {
         $this->warn('Failed: '.implode(', ', $result['failed']));
     }
-})->purpose('Collect every tenant\'s usage (users, branches, warehouses, storage, invoices, last activity) for the central Usage page');
+})->purpose('Collect every tenant\'s usage (users, branches, warehouses, storage, invoices, emails, last activity) for the central Usage page');
 
 Artisan::command('tenants:expire-subscriptions', function () {
     $expired = app(TenantSubscriptionService::class)->expireDue();
@@ -239,16 +247,18 @@ Artisan::command('announcements:send-emails', function (): void {
 | only keeps the table small. Daily schedule in bootstrap/app.php.
 |
 */
-Artisan::command('sessions:prune', function (): void {
-    $sessions = app(UserSessionService::class);
-    $total = $sessions->pruneDead();
+Artisan::command('sessions:prune {--sync : Clean every tenant in this process instead of queueing one job per tenant}', function (): void {
+    $central = app(UserSessionService::class)->pruneDead();
+    $this->info("Central: removed {$central} expired or idle session(s).");
 
-    Tenant::query()->cursor()->each(function (Tenant $tenant) use ($sessions, &$total): void {
-        $total += (int) $tenant->run(fn (): int => $sessions->pruneDead());
-    });
-
-    $this->info("Removed {$total} expired or idle session(s).");
-})->purpose('Delete expired and idle sign-in tokens (central and every tenant)');
+    $count = 0;
+    foreach (Tenant::query()->pluck('id') as $id) {
+        $job = new PruneTenantDataJob((string) $id, PruneTenantDataJob::SESSIONS);
+        $this->option('sync') ? dispatch_sync($job) : dispatch($job);
+        $count++;
+    }
+    $this->info(($this->option('sync') ? 'Cleaned' : 'Queued clean-up of')." {$count} tenant(s).");
+})->purpose('Delete expired and idle sign-in tokens (central now, one queued job per tenant)');
 
 /*
 |--------------------------------------------------------------------------
@@ -260,36 +270,55 @@ Artisan::command('sessions:prune', function (): void {
 | Why: Compliance retention without allowing Eloquent delete on immutable Audit rows.
 |
 */
-Artisan::command('audits:prune {--days= : Override retention days from config}', function (): void {
+Artisan::command('audits:prune {--days= : Override retention days from config} {--sync : Clean every tenant in this process instead of queueing one job per tenant}', function (): void {
     $daysOption = $this->option('days');
     $days = $daysOption !== null && $daysOption !== ''
         ? max(1, (int) $daysOption)
         : max(1, (int) config('audit.retention_days', 730));
-
     $cutoff = now()->subDays($days);
-    $table = config('audit.drivers.database.table', 'audits');
-    $total = 0;
-    $command = $this;
 
-    Tenant::query()->cursor()->each(function (Tenant $tenant) use ($cutoff, $table, $command, &$total): void {
-        $tenant->run(function () use ($cutoff, $table, $tenant, $command, &$total): void {
-            if (! Schema::hasTable($table)) {
-                $command->warn("Skipped tenant [{$tenant->id}] — audits table missing.");
+    // The central log (platform admins' actions) has the same retention as the tenants' logs.
+    $central = PruneTenantDataJob::pruneAudits($cutoff, (string) config('tenancy.database.central_connection'));
+    $this->info("Central: deleted {$central} audit row(s).");
 
-                return;
-            }
+    $count = 0;
+    foreach (Tenant::query()->pluck('id') as $id) {
+        $job = new PruneTenantDataJob((string) $id, PruneTenantDataJob::AUDITS, $cutoff->toIso8601String());
+        $this->option('sync') ? dispatch_sync($job) : dispatch($job);
+        $count++;
+    }
+    $this->info(($this->option('sync') ? 'Cleaned' : 'Queued clean-up of')." {$count} tenant(s). Retention={$days} day(s).");
+})->purpose('Delete audit rows older than the retention period (central now, one queued job per tenant)');
 
-            $deleted = DB::table($table)
-                ->where('created_at', '<', $cutoff)
-                ->delete();
+/*
+|--------------------------------------------------------------------------
+| announcements:prune
+|--------------------------------------------------------------------------
+|
+| Deletes the per-user read rows of announcements that left the "What's new"
+| list longer ago than the audit retention. Daily in bootstrap/app.php.
+|
+*/
+Artisan::command('announcements:prune {--days= : Override the retention in days}', function (): void {
+    $days = $this->option('days');
+    $deleted = app(AnnouncementService::class)->pruneReads($days !== null && $days !== '' ? max(1, (int) $days) : null);
+    $this->info("Deleted {$deleted} announcement read row(s).");
+})->purpose('Delete read rows of long-ended announcements');
 
-            $total += $deleted;
-            $command->info("Tenant [{$tenant->id}]: deleted {$deleted} audit row(s).");
-        });
-    });
-
-    $this->info("Done. Retention={$days} day(s). Total deleted={$total}.");
-})->purpose('Delete audit rows older than the configured retention period (per tenant DB)');
+/*
+|--------------------------------------------------------------------------
+| platform:status-tick
+|--------------------------------------------------------------------------
+|
+| Every minute: when a maintenance window or an announcement starts or ends
+| (time passing, no save), pushes "platform status changed" over Reverb so
+| open tenant apps re-fetch instead of polling.
+|
+*/
+Artisan::command('platform:status-tick', function (): void {
+    $scopes = app(PlatformStatusBroadcaster::class)->tick();
+    $this->info($scopes === [] ? 'No change.' : 'Changed: '.implode(', ', $scopes));
+})->purpose('Push maintenance / announcement changes that come from time passing');
 
 /*
 |--------------------------------------------------------------------------

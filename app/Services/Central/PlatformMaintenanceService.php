@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Central;
 
+use App\Events\PlatformStatusChanged;
 use App\Models\Central\PlatformMaintenance;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
@@ -50,6 +51,8 @@ final class PlatformMaintenanceService
             'ends_at' => $data['ends_at'] ?? null,
         ]);
         Cache::forget(self::CACHE_KEY);
+        // Open tenant apps re-check right away (Reverb push; resolved lazily to avoid a cycle).
+        app(PlatformStatusBroadcaster::class)->changed([PlatformStatusChanged::SCOPE_MAINTENANCE]);
 
         return $maintenance->refresh();
     }

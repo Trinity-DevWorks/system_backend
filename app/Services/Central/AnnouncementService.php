@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace App\Services\Central;
 
+use App\Events\PlatformStatusChanged;
+use App\Jobs\SendAnnouncementEmailBatchJob;
 use App\Jobs\SendAnnouncementEmailsJob;
+use App\Jobs\SendAnnouncementTenantEmailsJob;
 use App\Models\Central\Announcement;
 use App\Models\Central\AnnouncementRead;
 use App\Models\Tenant;
@@ -109,6 +112,7 @@ final class AnnouncementService
     {
         $announcement->delete();
         Cache::forget(self::CACHE_KEY);
+        $this->notifyTenants();
     }
 
     public function withCounts(Announcement $announcement): Announcement
@@ -202,39 +206,96 @@ final class AnnouncementService
         return $count;
     }
 
+    /** Emails per queued batch: each send opens its own SMTP connection (1–3 s), so 10 stay well within the 80 s job timeout. */
+    public const EMAIL_BATCH_SIZE = 10;
+
     /**
-     * Sends the email copy to the target users of every target tenant (run by the queued job).
+     * Step 1 of the email copy (queued job): one job per target tenant, so tenants are emailed in
+     * parallel and one slow tenant does not hold up the rest. Counters start from zero.
      */
-    public function sendEmails(Announcement $announcement): void
+    public function fanOutEmails(Announcement $announcement): int
+    {
+        $announcement->forceFill(['email_sent_count' => 0, 'email_failed_count' => 0])->saveQuietly();
+
+        $count = 0;
+        foreach ($this->targetTenants($announcement) as $tenant) {
+            SendAnnouncementTenantEmailsJob::dispatch((int) $announcement->id, (string) $tenant->id);
+            $count++;
+        }
+
+        return $count;
+    }
+
+    /**
+     * Step 2 (per tenant): the tenant's recipients, split into batches of {@see EMAIL_BATCH_SIZE}.
+     */
+    public function queueTenantEmails(Announcement $announcement, Tenant $tenant): int
+    {
+        $host = (string) ($tenant->domains()->value('domain') ?? '');
+        [$locale, $emails] = $tenant->run(fn (): array => [
+            User::passwordResetLocale(),
+            $this->recipients($announcement)->pluck('email')->map(fn ($e): string => (string) $e)->filter()->unique()->values()->all(),
+        ]);
+
+        $batches = array_chunk($emails, self::EMAIL_BATCH_SIZE);
+        foreach ($batches as $batch) {
+            SendAnnouncementEmailBatchJob::dispatch((int) $announcement->id, $host, (string) $locale, $batch);
+        }
+
+        return count($emails);
+    }
+
+    /**
+     * Step 3 (per batch): sends and adds to the announcement's counters (atomic, batches run in parallel).
+     *
+     * @param  list<string>  $emails
+     */
+    public function sendEmailBatch(Announcement $announcement, string $host, string $locale, array $emails): void
     {
         $sent = 0;
         $failed = 0;
-
-        foreach ($this->targetTenants($announcement) as $tenant) {
-            $host = (string) ($tenant->domains()->value('domain') ?? '');
-            [$s, $f] = $tenant->run(function () use ($announcement, $host): array {
-                $locale = User::passwordResetLocale();
-                $sent = 0;
-                $failed = 0;
-                foreach ($this->recipients($announcement) as $user) {
-                    $ok = $this->platformEmail->sendAnnouncement(
-                        to: (string) $user->email,
-                        title: $this->localized($announcement, 'title', $locale),
-                        body: $this->localized($announcement, 'body', $locale),
-                        linkText: $this->localized($announcement, 'link_label', $locale),
-                        linkUrl: $this->absoluteLink($announcement->link_url, $host),
-                        locale: $locale,
-                    );
-                    $ok ? $sent++ : $failed++;
-                }
-
-                return [$sent, $failed];
-            });
-            $sent += $s;
-            $failed += $f;
+        foreach ($emails as $email) {
+            $ok = $this->platformEmail->sendAnnouncement(
+                to: $email,
+                title: $this->localized($announcement, 'title', $locale),
+                body: $this->localized($announcement, 'body', $locale),
+                linkText: $this->localized($announcement, 'link_label', $locale),
+                linkUrl: $this->absoluteLink($announcement->link_url, $host),
+                locale: $locale,
+            );
+            $ok ? $sent++ : $failed++;
         }
 
-        $announcement->forceFill(['email_sent_count' => $sent, 'email_failed_count' => $failed])->saveQuietly();
+        Announcement::query()->whereKey($announcement->id)->update([
+            'email_sent_count' => DB::raw('email_sent_count + '.$sent),
+            'email_failed_count' => DB::raw('email_failed_count + '.$failed),
+        ]);
+    }
+
+    /**
+     * Read rows of announcements that left the "What's new" list long ago (older than the audit
+     * retention): they are no longer shown and only kept stats. Deleted in chunks (announcements:prune).
+     */
+    public function pruneReads(?int $days = null): int
+    {
+        $days ??= max(self::FEED_DAYS, (int) config('audit.retention_days', 730));
+        $cutoff = Carbon::now()->subDays($days);
+
+        $old = Announcement::query()
+            ->where(fn ($q) => $q->where('ends_at', '<', $cutoff)
+                ->orWhere(fn ($q) => $q->whereNull('ends_at')->whereRaw('coalesce(starts_at, created_at) < ?', [$cutoff])))
+            ->pluck('id');
+
+        $total = 0;
+        foreach ($old->chunk(100) as $ids) {
+            do {
+                $rowIds = AnnouncementRead::query()->whereIn('announcement_id', $ids)->limit(5000)->pluck('id');
+                $deleted = $rowIds->isEmpty() ? 0 : AnnouncementRead::query()->whereIn('id', $rowIds)->delete();
+                $total += $deleted;
+            } while ($deleted === 5000);
+        }
+
+        return $total;
     }
 
     // ---------------------------------------------------------------- tenant
@@ -479,6 +540,31 @@ final class AnnouncementService
     {
         Cache::forget(self::CACHE_KEY);
         $this->dispatchDueEmails();
+        $this->notifyTenants();
+    }
+
+    /** Open tenant apps re-fetch their announcements (Reverb push; resolved lazily to avoid a cycle). */
+    private function notifyTenants(): void
+    {
+        app(PlatformStatusBroadcaster::class)->changed([PlatformStatusChanged::SCOPE_ANNOUNCEMENTS]);
+    }
+
+    /**
+     * The announcements live right now (`id:updated_at`), for the realtime tick: a change means
+     * one started, ended or was edited.
+     *
+     * @return list<string>
+     */
+    public function liveFingerprint(): array
+    {
+        $now = Carbon::now();
+
+        return $this->published()
+            ->filter(fn (Announcement $a): bool => $a->status($now) === 'live')
+            ->map(fn (Announcement $a): string => $a->id.':'.$a->updated_at?->getTimestamp())
+            ->sort()
+            ->values()
+            ->all();
     }
 
     private function clean(mixed $value): ?string
