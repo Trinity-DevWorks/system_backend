@@ -11,6 +11,7 @@ use App\Modules\Notification\Services\DomainNotificationPublisher;
 use App\Modules\Rbac\Models\Role;
 use App\Services\PermissionService;
 use App\Support\ListPagination;
+use App\Support\RbacCacheVersion;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -466,6 +467,8 @@ class UserService
 
         $user->branches()->sync($sync);
         $user->unsetRelation('branches');
+        // Fresh branch access before the preferred-branch check below reads it.
+        RbacCacheVersion::bumpUser($user->id);
         $this->branchContext->clearPreferredBranchIfInaccessible($user->refresh());
     }
 

@@ -9,15 +9,19 @@ use App\Jobs\BootstrapTenantDefaultBranch;
 use App\Jobs\BootstrapTenantItemTypes;
 use App\Jobs\BootstrapTenantUnitCatalog;
 use App\Jobs\BootstrapTenantWalkInCustomer;
+use App\Models\Tenant;
+use App\Tenancy\CachedDomainTenantResolver;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use Stancl\JobPipeline\JobPipeline;
+use Stancl\Tenancy\Database\Models\Domain;
 use Stancl\Tenancy\Events;
 use Stancl\Tenancy\Jobs;
 use Stancl\Tenancy\Listeners;
 use Stancl\Tenancy\Middleware;
+use Stancl\Tenancy\Resolvers\DomainTenantResolver;
 
 class TenancyServiceProvider extends ServiceProvider
 {
@@ -106,9 +110,51 @@ class TenancyServiceProvider extends ServiceProvider
     public function boot()
     {
         $this->bootEvents();
+        $this->cacheTenantLookup();
         $this->mapRoutes();
 
         $this->makeTenancyMiddlewareHighestPriority();
+    }
+
+    /**
+     * Find the tenant for a request's domain from the cache instead of the database on every request.
+     *
+     * The cached entry is removed whenever the tenant or one of its domains changes, so a suspended,
+     * edited or deleted tenant, and a renamed or removed domain, take effect at once. The TTL is only a
+     * safety net for changes made outside Eloquent (raw SQL).
+     */
+    protected function cacheTenantLookup(): void
+    {
+        // Caches plain arrays, not the Tenant object: see CachedDomainTenantResolver.
+        $this->app->singleton(DomainTenantResolver::class, CachedDomainTenantResolver::class);
+        DomainTenantResolver::$shouldCache = true;
+        DomainTenantResolver::$cacheTTL = 3600;
+
+        $forgetDomain = static function (?string $domain): void {
+            if ($domain === null || $domain === '') {
+                return;
+            }
+            $resolver = app(DomainTenantResolver::class);
+            app('cache')->store(DomainTenantResolver::$cacheStore)->forget($resolver->getCacheKey($domain));
+        };
+        $forgetTenant = static function (Tenant $tenant) use ($forgetDomain): void {
+            foreach (Domain::query()->where('tenant_id', $tenant->getTenantKey())->pluck('domain') as $domain) {
+                $forgetDomain((string) $domain);
+            }
+        };
+
+        Tenant::saved($forgetTenant);
+        // "deleting": the domains still exist, so we know which entries to remove.
+        Tenant::deleting($forgetTenant);
+
+        $domainModel = config('tenancy.domain_model');
+        $domainModel::saved(static function ($domain) use ($forgetDomain): void {
+            $forgetDomain($domain->getOriginal('domain'));
+            $forgetDomain($domain->domain);
+        });
+        $domainModel::deleted(static function ($domain) use ($forgetDomain): void {
+            $forgetDomain($domain->getOriginal('domain') ?? $domain->domain);
+        });
     }
 
     protected function bootEvents()

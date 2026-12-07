@@ -36,7 +36,9 @@ return [
 
         'array' => [
             'driver' => 'array',
-            'serialize' => false,
+            // Serialize like Redis does (tests use this store), so anything that caches objects
+            // fails in tests too, not only in production (see serializable_classes below).
+            'serialize' => true,
         ],
 
         'database' => [
