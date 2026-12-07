@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Modules\Branch\Services\BranchContextService;
 use App\Modules\Rbac\Models\Role;
 use App\Modules\Rbac\RbacResourceCatalog;
+use App\Support\RbacCacheVersion;
 use App\Support\TenantReferenceCache;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -16,10 +17,16 @@ class PermissionService
 {
     private const MATRIX_CACHE_PREFIX = 'rbac.permission_matrix';
 
-    private const OWNER_ROLE_NAME = 'Owner';
+    /**
+     * Matrices already read in this request or job (see flushMemo()).
+     *
+     * @var array<string, array<string, array<string, bool>>>
+     */
+    private static array $memo = [];
 
     public function __construct(
         private readonly BranchContextService $branchContext,
+        private readonly ModuleEntitlementService $modules,
     ) {}
 
     public function userHas(string $resourceKey, string $action, User $user): bool
@@ -49,13 +56,14 @@ class PermissionService
             return null;
         }
 
-        $assignedRoleId = $user->roleIdForBranch($branchId);
+        // Both answers come from the cached branch access (no queries on a warm cache).
+        $assignedRoleId = $this->branchContext->roleIdForBranch($user, $branchId);
         if ($assignedRoleId !== null) {
             return $assignedRoleId;
         }
 
         if ($this->branchContext->isOwner($user)) {
-            return $this->ownerRoleId();
+            return $this->branchContext->ownerRoleId($user);
         }
 
         return null;
@@ -96,13 +104,37 @@ class PermissionService
             return [];
         }
 
-        $cacheKey = $this->permissionMatrixCacheKey($user, $branchId, $roleId);
+        // One shared-cache read per request: later checks in the same request use the in-memory copy.
+        $memoKey = TenantReferenceCache::scoped("{$user->id}:{$branchId}:{$roleId}:".RbacCacheVersion::generation());
+        if (RbacCacheVersion::hasPendingBump()) {
+            $matrix = self::$memo[$memoKey] ??= $this->loadPermissionMatrix($roleId);
+        } else {
+            $matrix = self::$memo[$memoKey] ??= Cache::remember(
+                TenantReferenceCache::scoped($this->permissionMatrixCacheKey($user, $branchId, $roleId)),
+                (int) config('cache.rbac_matrix_ttl_seconds', 600),
+                fn (): array => $this->loadPermissionMatrix($roleId)
+            );
+        }
 
-        return Cache::remember(
-            TenantReferenceCache::scoped($cacheKey),
-            (int) config('cache.rbac_matrix_ttl_seconds', 600),
-            fn (): array => $this->loadPermissionMatrix($roleId)
-        );
+        // The memo holds the role's saved permissions; the tenant's page availability is applied on top.
+        return $this->withoutUnavailablePages($matrix);
+    }
+
+    /**
+     * Drops the pages the tenant does not have (module not chosen, or page switched off). The role's
+     * saved permissions stay, so switching a page back on gives them back.
+     *
+     * @param  array<string, array<string, bool>>  $matrix
+     * @return array<string, array<string, bool>>
+     */
+    private function withoutUnavailablePages(array $matrix): array
+    {
+        $tenantId = tenant('id');
+        if ($tenantId === null) {
+            return $matrix;
+        }
+
+        return array_diff_key($matrix, $this->modules->unavailableResourcesForTenant((string) $tenantId));
     }
 
     /**
@@ -164,27 +196,26 @@ class PermissionService
 
     private function permissionMatrixCacheKey(User $user, ?int $branchId, int $roleId): string
     {
-        $globalToken = (string) Cache::get(TenantReferenceCache::scoped('rbac.invalidate.global'), '0');
-        $userToken = (string) Cache::get(TenantReferenceCache::scoped('rbac.invalidate.user.'.$user->id), '0');
         $branchKey = $branchId ?? 0;
 
-        return self::MATRIX_CACHE_PREFIX.":{$user->id}:{$branchKey}:{$roleId}:{$globalToken}:{$userToken}";
+        return self::MATRIX_CACHE_PREFIX.":{$user->id}:{$branchKey}:{$roleId}:".RbacCacheVersion::forUser($user->id);
     }
 
+    /** Forget in-memory copies; called when a request or queued job starts. */
+    public static function flushMemo(): void
+    {
+        self::$memo = [];
+    }
+
+    /** Clears this user's cached permissions and branch access. */
     public function invalidateCacheForUser(User $user): void
     {
-        Cache::forever(TenantReferenceCache::scoped('rbac.invalidate.user.'.$user->id), (string) hrtime(true));
+        RbacCacheVersion::bumpUser($user->id);
     }
 
+    /** Clears cached permissions and branch access for every user of the tenant. */
     public function invalidateCacheForAllUsers(): void
     {
-        Cache::forever(TenantReferenceCache::scoped('rbac.invalidate.global'), (string) hrtime(true));
-    }
-
-    private function ownerRoleId(): ?int
-    {
-        $id = Role::query()->where('name', self::OWNER_ROLE_NAME)->value('id');
-
-        return $id !== null ? (int) $id : null;
+        RbacCacheVersion::bumpAll();
     }
 }

@@ -3,11 +3,14 @@
 namespace App\Models;
 
 use App\Enums\AttachmentViewerCategory;
+use App\Models\Central\CentralRole;
 use App\Modules\Branch\Models\Branch;
 use App\Modules\Branch\Models\BranchUser;
+use App\Modules\CompanySetting\Models\CompanySetting;
 use App\Modules\Rbac\Models\Role;
 use App\Modules\Salesman\Models\Salesman;
-use App\Notifications\ResetPasswordNotification;
+use App\Services\Central\PlatformEmailService;
+use App\Support\FrontendUrl;
 use Database\Factories\UserFactory;
 use Illuminate\Auth\Passwords\CanResetPassword;
 use Illuminate\Contracts\Auth\CanResetPassword as CanResetPasswordContract;
@@ -27,7 +30,7 @@ use Laravel\Sanctum\HasApiTokens;
 use OwenIt\Auditing\Auditable;
 use OwenIt\Auditing\Contracts\Auditable as AuditableContract;
 
-#[Fillable(['name', 'email', 'phone', 'password', 'is_active', 'created_by', 'preferred_branch_id'])]
+#[Fillable(['name', 'email', 'phone', 'password', 'is_active', 'created_by', 'preferred_branch_id', 'central_role_id'])]
 #[Hidden(['password', 'remember_token', 'approval_pin'])]
 class User extends Authenticatable implements AuditableContract, CanResetPasswordContract
 {
@@ -53,9 +56,30 @@ class User extends Authenticatable implements AuditableContract, CanResetPasswor
         'approval_pin',
     ];
 
+    /**
+     * "Forgot password?" on a tenant or the central host: the email always goes through the
+     * platform mailbox (central Settings → Email), never a tenant's own mailbox.
+     */
     public function sendPasswordResetNotification(#[\SensitiveParameter] $token): void
     {
-        $this->notify(new ResetPasswordNotification($token));
+        $email = (string) $this->getEmailForPasswordReset();
+
+        app(PlatformEmailService::class)->sendPasswordReset(
+            to: $email,
+            name: (string) $this->name,
+            url: FrontendUrl::passwordReset(request(), $token, $email),
+            locale: self::passwordResetLocale(),
+        );
+    }
+
+    /** Tenant users get the company's language; central admins get English. */
+    public static function passwordResetLocale(): string
+    {
+        if (! tenancy()->initialized) {
+            return 'en';
+        }
+
+        return CompanySetting::singleton()->preferred_language->value;
     }
 
     /**
@@ -67,7 +91,6 @@ class User extends Authenticatable implements AuditableContract, CanResetPasswor
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
             'is_active' => 'boolean',
-            'is_super_admin' => 'boolean',
         ];
     }
 
@@ -77,6 +100,16 @@ class User extends Authenticatable implements AuditableContract, CanResetPasswor
     public function creator(): BelongsTo
     {
         return $this->belongsTo(User::class, 'created_by');
+    }
+
+    /**
+     * Platform role (central `users` table only; tenant users have no such column).
+     *
+     * @return BelongsTo<CentralRole, $this>
+     */
+    public function centralRole(): BelongsTo
+    {
+        return $this->belongsTo(CentralRole::class, 'central_role_id');
     }
 
     /**

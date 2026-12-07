@@ -1,12 +1,15 @@
 <?php
 
+use App\Http\Middleware\CheckCentralPermission;
 use App\Http\Middleware\CheckLookupAccess;
 use App\Http\Middleware\CheckPermission;
 use App\Http\Middleware\EnsureModule;
-use App\Http\Middleware\EnsureSuperAdmin;
+use App\Http\Middleware\EnsureTenantActive;
+use App\Http\Middleware\EnsureTenantNotInMaintenance;
 use App\Http\Middleware\EnsureUserIsActive;
 use App\Http\Middleware\ResolveActiveBranch;
 use App\Http\Responses\ApiResponse;
+use App\Services\Central\SystemHealthService;
 use App\Support\Database\QueryExceptionMapper;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
@@ -19,6 +22,7 @@ use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Exceptions\PostTooLargeException;
 use Illuminate\Http\Middleware\HandleCors;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
@@ -32,8 +36,10 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withSchedule(function (Schedule $schedule): void {
-        // Nightly retention purge for tenant audit logs (see audits:prune in routes/console.php).
-        $schedule->command('audits:prune')->dailyAt('02:30')->withoutOverlapping();
+        // Nightly retention purge for the central and tenant audit logs (see audits:prune in routes/console.php).
+        $schedule->command('audits:prune')->dailyAt('02:30')->withoutOverlapping()->onOneServer();
+        // Read rows of long-ended announcements.
+        $schedule->command('announcements:prune')->dailyAt('02:40')->withoutOverlapping()->onOneServer();
         // Remove expired read inbox rows while preserving unread notifications.
         $schedule->command('notifications:prune')->dailyAt('02:45')->withoutOverlapping();
         // Daily low-stock / purchasing-alert digest emails + in-app notifications (Phase 1).
@@ -42,6 +48,24 @@ return Application::configure(basePath: dirname(__DIR__))
         $schedule->command('fixed-assets:depreciate')->monthlyOn(1, '03:00')->withoutOverlapping();
         $schedule->command('accounting:run-periodic')->dailyAt((string) config('accounting.recurring.run_hour', '01:00'))->withoutOverlapping()->onOneServer();
         $schedule->command('prices:apply-scheduled')->dailyAt('00:20')->withoutOverlapping();
+        // Central Usage page numbers (see tenants:refresh-usage).
+        $schedule->command('tenants:refresh-usage')->hourly()->withoutOverlapping()->onOneServer();
+        // Suspend tenants whose subscription end date has passed (central plans).
+        $schedule->command('tenants:expire-subscriptions')->dailyAt('00:10')->withoutOverlapping()->onOneServer();
+        // System health email alerts. No overlap lock on purpose: the lock lives in Redis, and Redis
+        // being down is one of the things this reports.
+        $schedule->command('system-health:alerts')->everyFiveMinutes();
+        // Email copies of announcements that start later.
+        $schedule->command('announcements:send-emails')->everyMinute()->withoutOverlapping()->onOneServer();
+        // Push maintenance / announcement start and end times to open tenant apps (Reverb).
+        $schedule->command('platform:status-tick')->everyMinute()->withoutOverlapping()->onOneServer();
+        // Remove expired and idle sign-ins (Active sessions).
+        $schedule->command('sessions:prune')->dailyAt('03:30')->withoutOverlapping()->onOneServer();
+        // System health: proves the scheduler is running (read by the central System health page).
+        $schedule->call(fn () => Cache::forever(SystemHealthService::SCHEDULER_HEARTBEAT_KEY, time()))
+            ->everyMinute()
+            ->name('system-health-heartbeat')
+            ->onOneServer();
     })
     ->withMiddleware(function (Middleware $middleware): void {
         // Behind Caddy (production): trust its X-Forwarded-* headers so Laravel sees the
@@ -62,10 +86,12 @@ return Application::configure(basePath: dirname(__DIR__))
         // statefulApi() only if you add the SPA flow: GET /sanctum/csrf-cookie then POST with X-XSRF-TOKEN.
         $middleware->alias([
             'check.permission' => CheckPermission::class,
+            'check.central.permission' => CheckCentralPermission::class,
             'check.lookup' => CheckLookupAccess::class,
             'ensure.module' => EnsureModule::class,
+            'ensure.tenant.active' => EnsureTenantActive::class,
+            'ensure.tenant.not-maintenance' => EnsureTenantNotInMaintenance::class,
             'ensure.active' => EnsureUserIsActive::class,
-            'ensure.super_admin' => EnsureSuperAdmin::class,
             'resolve.branch' => ResolveActiveBranch::class,
         ]);
     })

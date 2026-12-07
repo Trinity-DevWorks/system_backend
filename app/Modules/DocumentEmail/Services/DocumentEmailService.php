@@ -12,6 +12,7 @@ use App\Modules\DocumentEmail\Models\DocumentEmail;
 use App\Modules\DocumentEmail\Support\DocumentEmailRegistry;
 use App\Modules\Supplier\Models\Supplier;
 use App\Services\PermissionService;
+use App\Services\PlanLimitService;
 use App\Support\DocumentPdf\DocumentPdfOptions;
 use App\Support\Export\LedgerStatementBuilder;
 use App\Support\Export\TabularExportService;
@@ -30,6 +31,7 @@ final class DocumentEmailService
         private readonly EmailSettingService $settings,
         private readonly EmailTemplateService $templates,
         private readonly PermissionService $permissions,
+        private readonly PlanLimitService $planLimits,
     ) {}
 
     public function authorize(User $user, string $type): void
@@ -135,6 +137,8 @@ final class DocumentEmailService
      */
     public function send(User $user, string $type, string $id, array $data): DocumentEmail
     {
+        // Plan first: email off, or this month's emails used up.
+        $this->planLimits->assertCanSendEmail();
         $this->settings->assertReady($this->settings->settings());
         $document = $this->find($type, $id);
         $this->assertSendable($type, $document);

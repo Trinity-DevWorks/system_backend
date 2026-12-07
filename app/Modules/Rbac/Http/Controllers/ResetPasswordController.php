@@ -9,6 +9,7 @@ use App\Http\Responses\ApiResponse;
 use App\Models\User;
 use App\Modules\Rbac\Http\Requests\ResetPasswordRequest;
 use App\Services\AuditWriter;
+use App\Services\LoginLockoutService;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\JsonResponse;
@@ -20,6 +21,7 @@ class ResetPasswordController extends Controller
 {
     public function __construct(
         private readonly AuditWriter $auditWriter,
+        private readonly LoginLockoutService $lockout,
     ) {}
 
     public function __invoke(ResetPasswordRequest $request): JsonResponse
@@ -47,6 +49,8 @@ class ResetPasswordController extends Controller
                 ])->save();
 
                 $user->tokens()->delete();
+                // A new password ends any sign-in lock on the account.
+                $this->lockout->clear((string) $user->email);
 
                 $this->auditWriter->write(
                     event: 'password_reset',

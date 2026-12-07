@@ -6,15 +6,45 @@ namespace App\Modules\Branch\Services;
 
 use App\Models\User;
 use App\Modules\Branch\Models\Branch;
+use App\Support\RbacCacheVersion;
+use App\Support\TenantReferenceCache;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
+/**
+ * Which branches a user may work in, and the active branch of the request.
+ *
+ * Everything here is answered from one "branch access" snapshot per user (owner flag, branch list,
+ * branch → role assignments). It is built with two queries, kept in the shared cache under the RBAC
+ * version (RbacCacheVersion: any change to roles, branches or assignments makes a new one), and kept
+ * in memory for the rest of the request. So the many branch checks a request makes cost no queries.
+ */
 class BranchContextService
 {
     public const HEADER = 'X-Branch-Id';
 
     public const OWNER_ROLE_NAME = 'Owner';
+
+    private const SNAPSHOT_TTL_SECONDS = 3600;
+
+    /**
+     * Snapshots and resolved active branches already worked out in this request or job.
+     *
+     * @var array<string, array{is_owner: bool, owner_role_id: int|null, branches: list<array{id: int, name: string, shortcut_name: string|null, is_default: bool, is_active: bool}>, assignments: array<int, int>}>
+     */
+    private static array $snapshots = [];
+
+    /** @var array<string, int|null> */
+    private static array $activeBranchIds = [];
+
+    /** Forget in-memory copies; called when a request or queued job starts. */
+    public static function flushMemo(): void
+    {
+        self::$snapshots = [];
+        self::$activeBranchIds = [];
+    }
 
     /**
      * Branches shown in the switcher (includes inactive — those are listed but not selectable).
@@ -29,16 +59,15 @@ class BranchContextService
             return new Collection;
         }
 
-        $query = Branch::query()
-            ->orderByDesc('is_active')
-            ->orderByDesc('is_default')
-            ->orderBy('name');
+        $access = $this->access($user);
+        $rows = $access['is_owner']
+            ? $access['branches']
+            : array_values(array_filter(
+                $access['branches'],
+                fn (array $b): bool => isset($access['assignments'][$b['id']]),
+            ));
 
-        if (! $this->isOwner($user)) {
-            $query->whereIn('id', $this->assignedBranchIds($user, activeOnly: false));
-        }
-
-        return $query->get(['id', 'name', 'shortcut_name', 'is_default', 'is_active']);
+        return Branch::hydrate($rows);
     }
 
     /**
@@ -67,7 +96,13 @@ class BranchContextService
         }
 
         if ($this->isOwner($user)) {
-            return Branch::query()->whereKey($branchId)->where('is_active', true)->exists();
+            foreach ($this->access($user)['branches'] as $branch) {
+                if ($branch['id'] === $branchId) {
+                    return $branch['is_active'];
+                }
+            }
+
+            return false;
         }
 
         return in_array($branchId, $this->assignedBranchIds($user, activeOnly: true), true);
@@ -84,15 +119,18 @@ class BranchContextService
             return null;
         }
 
-        $header = request()->header(self::HEADER);
-        if ($header !== null && $header !== '' && ctype_digit((string) $header)) {
-            $requested = (int) $header;
-            if ($this->canAccessBranch($requested, $user)) {
-                return $requested;
-            }
+        $header = (string) request()->header(self::HEADER, '');
+        $memoKey = $this->memoKey($user).':'.$header.':'.(int) ($user->preferred_branch_id ?? 0);
+        if (array_key_exists($memoKey, self::$activeBranchIds)) {
+            return self::$activeBranchIds[$memoKey];
         }
 
-        return $this->fallbackBranchId($user);
+        $resolved = null;
+        if ($header !== '' && ctype_digit($header) && $this->canAccessBranch((int) $header, $user)) {
+            $resolved = (int) $header;
+        }
+
+        return self::$activeBranchIds[$memoKey] = $resolved ?? $this->fallbackBranchId($user);
     }
 
     /**
@@ -153,11 +191,19 @@ class BranchContextService
             return false;
         }
 
-        return DB::table('branch_user')
-            ->join('roles', 'branch_user.role_id', '=', 'roles.id')
-            ->where('branch_user.user_id', $user->id)
-            ->where('roles.name', self::OWNER_ROLE_NAME)
-            ->exists();
+        return $this->access($user)['is_owner'];
+    }
+
+    /** The user's role in this branch, or null when not assigned there. */
+    public function roleIdForBranch(User $user, int $branchId): ?int
+    {
+        return $this->access($user)['assignments'][$branchId] ?? null;
+    }
+
+    /** The Owner role's id (owners browsing a branch they are not assigned to act with it). */
+    public function ownerRoleId(User $user): ?int
+    {
+        return $this->access($user)['owner_role_id'];
     }
 
     /**
@@ -204,16 +250,76 @@ class BranchContextService
      */
     private function assignedBranchIds(User $user, bool $activeOnly = true): array
     {
-        $query = $user->branches();
-        if ($activeOnly) {
-            $query->where('branches.is_active', true);
+        $access = $this->access($user);
+        $ids = [];
+        foreach ($access['branches'] as $branch) {
+            if (isset($access['assignments'][$branch['id']]) && (! $activeOnly || $branch['is_active'])) {
+                $ids[] = $branch['id'];
+            }
         }
 
-        return $query
-            ->pluck('branches.id')
-            ->map(fn ($id): int => (int) $id)
+        return $ids;
+    }
+
+    /**
+     * The user's branch access: memory → shared cache → database (two queries).
+     *
+     * @return array{is_owner: bool, owner_role_id: int|null, branches: list<array{id: int, name: string, shortcut_name: string|null, is_default: bool, is_active: bool}>, assignments: array<int, int>}
+     */
+    private function access(User $user): array
+    {
+        if (RbacCacheVersion::hasPendingBump()) {
+            return self::$snapshots[$this->memoKey($user)] ??= $this->loadAccess($user);
+        }
+
+        return self::$snapshots[$this->memoKey($user)] ??= Cache::remember(
+            TenantReferenceCache::scoped('branch.access.'.$user->id.':'.RbacCacheVersion::forUser($user->id)),
+            self::SNAPSHOT_TTL_SECONDS,
+            fn (): array => $this->loadAccess($user),
+        );
+    }
+
+    /**
+     * @return array{is_owner: bool, owner_role_id: int|null, branches: list<array{id: int, name: string, shortcut_name: string|null, is_default: bool, is_active: bool}>, assignments: array<int, int>}
+     */
+    private function loadAccess(User $user): array
+    {
+        $assignments = [];
+        $ownerRoleId = null;
+        $rows = DB::table('branch_user')
+            ->leftJoin('roles', 'branch_user.role_id', '=', 'roles.id')
+            ->where('branch_user.user_id', $user->id)
+            ->get(['branch_user.branch_id', 'branch_user.role_id', 'roles.name']);
+        foreach ($rows as $row) {
+            if ($row->role_id !== null) {
+                $assignments[(int) $row->branch_id] = (int) $row->role_id;
+            }
+            if ($row->name === self::OWNER_ROLE_NAME) {
+                $ownerRoleId = (int) $row->role_id;
+            }
+        }
+
+        $branches = Branch::query()
+            ->orderByDesc('is_active')
+            ->orderByDesc('is_default')
+            ->orderBy('name')
+            ->get(['id', 'name', 'shortcut_name', 'is_default', 'is_active'])
+            ->map(fn (Branch $b): array => $this->branchToArray($b))
             ->values()
             ->all();
+
+        return [
+            'is_owner' => $ownerRoleId !== null,
+            'owner_role_id' => $ownerRoleId,
+            'branches' => $branches,
+            'assignments' => $assignments,
+        ];
+    }
+
+    /** In-memory key: tenant, user and the in-process RBAC generation. */
+    private function memoKey(User $user): string
+    {
+        return TenantReferenceCache::scoped((string) $user->id).':'.RbacCacheVersion::generation();
     }
 
     private function fallbackBranchId(User $user): ?int

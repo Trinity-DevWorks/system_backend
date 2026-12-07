@@ -4,49 +4,61 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Central;
 
+use App\DTOs\Central\ModuleResponseData;
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Central\UpdateTenantModulesRequest;
 use App\Http\Responses\ApiResponse;
 use App\Models\Tenant;
+use App\Services\Central\TenantAdminService;
+use App\Services\Central\TenantPriceService;
 use App\Services\ModuleEntitlementService;
+use App\Support\ModuleCatalog;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Http\Request;
 
+/**
+ * A tenant's modules and the pages switched off in each (chosen per tenant; the plan only sets limits).
+ */
 class TenantModuleController extends Controller
 {
-    public function __construct(private readonly ModuleEntitlementService $modules) {}
+    public function __construct(
+        private readonly TenantAdminService $tenants,
+        private readonly ModuleEntitlementService $modules,
+        private readonly TenantPriceService $prices,
+    ) {}
 
     public function show(string $tenant): JsonResponse
     {
-        $model = Tenant::query()->whereKey($tenant)->first();
-
-        if ($model === null) {
-            return ApiResponse::notFound('Tenant not found.', 'TENANT_NOT_FOUND');
-        }
-
-        return ApiResponse::success([
-            'tenant_id' => $model->id,
-            'modules' => $this->modules->codesForTenant($model->id),
-        ], 'Tenant modules fetched successfully.');
+        return ApiResponse::success($this->payload($this->tenants->find($tenant)), 'Tenant modules fetched successfully.');
     }
 
-    public function update(Request $request, string $tenant): JsonResponse
+    public function update(UpdateTenantModulesRequest $request, string $tenant): JsonResponse
     {
-        $model = Tenant::query()->whereKey($tenant)->first();
+        $model = $this->tenants->find($tenant);
+        /** @var list<array{code: string, disabled_resources?: list<string>|null}> $selection */
+        $selection = $request->validated('modules');
+        $this->tenants->syncModules($model, $selection);
 
-        if ($model === null) {
-            return ApiResponse::notFound('Tenant not found.', 'TENANT_NOT_FOUND');
-        }
+        return ApiResponse::success($this->payload($model), 'Tenant modules saved.');
+    }
 
-        $validated = $request->validate([
-            'modules' => ['required', 'array'],
-            'modules.*' => ['string', 'max:64'],
-        ]);
+    /**
+     * @return array<string, mixed>
+     */
+    private function payload(Tenant $tenant): array
+    {
+        $selection = $this->modules->selectionForTenant((string) $tenant->id);
 
-        $codes = $this->modules->syncTenantModules($model, $validated['modules']);
-
-        return ApiResponse::success([
-            'tenant_id' => $model->id,
-            'modules' => $codes,
-        ], 'Tenant modules updated successfully.');
+        return [
+            'tenant_id' => $tenant->id,
+            'modules' => array_keys($selection),
+            'selection' => array_map(
+                fn (string $code, array $off): array => ['code' => $code, 'disabled_resources' => $off],
+                array_keys($selection),
+                array_values($selection),
+            ),
+            'warnings' => ModuleCatalog::warnings($selection),
+            'price_summary' => $this->prices->summary($tenant),
+            'available' => ModuleResponseData::collectionToArray($this->modules->catalog()),
+        ];
     }
 }

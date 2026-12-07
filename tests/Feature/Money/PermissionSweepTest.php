@@ -18,7 +18,7 @@ class PermissionSweepTest extends MoneyTestCase
     /** Routes every signed-in user may call (their own profile, notifications, shared reference data). */
     private const OPEN = [
         'auth/', 'branch-context', 'broadcasting/auth', 'company-profile', 'company-settings', 'countries', 'notifications', 'overview',
-        'tenant/assigned-modules', 'sanctum/', 'storage/', 'tenancy/', 'api',
+        'tenant/assigned-modules', 'sanctum/', 'storage/', 'tenancy/', 'api', 'announcements',
     ];
 
     /** Their permission depends on the request (document type, direction), so they need a valid one to refuse it. */
@@ -56,10 +56,10 @@ class PermissionSweepTest extends MoneyTestCase
     public function test_every_single_record_route_is_guarded(): void
     {
         // Own record, or checked in the controller (below; lookups: LookupController with LookupAccess).
-        $open = ['api/tenants/{tenant}/modules', 'notifications/{notification}/read', 'lookups/{lookup}', 'lookups/{lookup}/{id}'];
+        $open = ['api/tenants/{tenant}/modules', 'notifications/{notification}/read', 'lookups/{lookup}', 'lookups/{lookup}/{id}', 'auth/sessions/{session}', 'api/auth/sessions/{session}'];
         $problems = [];
         foreach ($this->allRoutes() as $route) {
-            $guarded = collect($route->gatherMiddleware())->contains(fn ($m): bool => is_string($m) && (str_contains($m, 'check.permission') || str_contains($m, 'check.lookup')));
+            $guarded = collect($route->gatherMiddleware())->contains(fn ($m): bool => is_string($m) && (str_contains($m, 'check.permission') || str_contains($m, 'check.central.permission') || str_contains($m, 'check.lookup')));
             if (! $guarded && str_contains($route->uri(), '{') && ! in_array($route->uri(), $open, true) && ! str_starts_with($route->uri(), 'users/{user}/attachments')) {
                 $problems[] = $route->uri();
             }

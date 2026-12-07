@@ -8,7 +8,9 @@ use App\Models\User;
 use App\Modules\Branch\Services\BranchContextService;
 use App\Modules\Rbac\Http\Requests\LoginRequest;
 use App\Services\AuditWriter;
+use App\Services\LoginLockoutService;
 use App\Services\PermissionService;
+use App\Services\UserSessionService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Hash;
 
@@ -18,14 +20,21 @@ class LoginController extends Controller
         private readonly AuditWriter $auditWriter,
         private readonly BranchContextService $branchContext,
         private readonly PermissionService $permissionService,
+        private readonly LoginLockoutService $lockout,
+        private readonly UserSessionService $sessions,
     ) {}
 
     public function __invoke(LoginRequest $request): JsonResponse
     {
         $email = (string) $request->validated('email');
+        if (($locked = $this->lockout->lockedResponse($email)) !== null) {
+            return $locked;
+        }
+
         $user = User::query()->where('email', $email)->first();
 
         if (! $user || ! Hash::check($request->validated('password'), $user->password)) {
+            $this->lockout->recordFailure($email, $user, 'auth,security');
             // Security trail: failed attempt (actor may be null; auditable is user or tenant).
             $this->auditWriter->write(
                 event: 'login_failed',
@@ -50,7 +59,9 @@ class LoginController extends Controller
             return ApiResponse::forbidden('Account is inactive.', 'ACCOUNT_INACTIVE');
         }
 
-        $plainToken = $user->createToken('tenant')->plainTextToken;
+        $this->lockout->clear($email);
+
+        $plainToken = $this->sessions->issue($user, 'tenant', null, $request);
 
         $this->auditWriter->write(
             event: 'login',
