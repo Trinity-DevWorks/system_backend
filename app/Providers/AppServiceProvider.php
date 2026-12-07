@@ -5,8 +5,18 @@ declare(strict_types=1);
 namespace App\Providers;
 
 use App\Contracts\VirusScanner;
+use App\Http\Responses\ApiResponse;
 use App\Models\Attachment;
 use App\Models\Audit;
+use App\Models\Central\Announcement;
+use App\Models\Central\CentralPermission;
+use App\Models\Central\CentralRole;
+use App\Models\Central\Plan;
+use App\Models\Central\PlatformBranding;
+use App\Models\Central\PlatformEmailSetting;
+use App\Models\Central\PlatformEmailTemplate;
+use App\Models\Central\PlatformHealthAlert;
+use App\Models\Central\PlatformMaintenance;
 use App\Models\DocumentNumberSetting;
 use App\Models\PrintSetting;
 use App\Models\Tenant;
@@ -105,7 +115,9 @@ use App\Modules\Treasury\Models\ExpenseVoucher;
 use App\Modules\Treasury\Models\TreasuryTransfer;
 use App\Modules\VatGroup\Models\VatGroup;
 use App\Modules\Warehouse\Models\Warehouse;
+use App\Services\Central\SystemHealthService;
 use App\Services\PermissionService;
+use App\Services\UserSessionService;
 use App\Services\VirusScanning\ClamAvVirusScanner;
 use App\Services\VirusScanning\NullVirusScanner;
 use App\Support\RbacCacheVersion;
@@ -114,9 +126,13 @@ use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Foundation\Http\Events\RequestHandled;
 use Illuminate\Http\Request;
 use Illuminate\Queue\Events\JobProcessing;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
+use Laravel\Sanctum\PersonalAccessToken;
+use Laravel\Sanctum\Sanctum;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -134,9 +150,6 @@ class AppServiceProvider extends ServiceProvider
     }
 
     /**
-     * Bootstrap any application services.
-     */
-    /**
      * Branch access and permission matrices are kept in memory for one request (see BranchContextService).
      * Clear them between requests and between queued jobs, so a long-running worker never reuses another
      * request's or tenant's answers.
@@ -153,11 +166,22 @@ class AppServiceProvider extends ServiceProvider
         Event::listen(JobProcessing::class, $flush);
     }
 
+    /**
+     * Bootstrap any application services.
+     */
     public function boot(): void
     {
         $this->configureLoginRateLimiting();
         $this->configurePasswordResetRateLimiting();
         $this->flushRequestMemosBetweenRequestsAndJobs();
+
+        // System health: when the queue worker last finished a job (central System health page).
+        Queue::after(fn () => Cache::forever(SystemHealthService::QUEUE_LAST_PROCESSED_KEY, time()));
+
+        // Active sessions: a sign-in left unused past `security.session_idle_days` stops working.
+        Sanctum::authenticateAccessTokensUsing(
+            fn (PersonalAccessToken $token, bool $isValid): bool => $isValid && ! UserSessionService::isDead($token)
+        );
 
         Relation::enforceMorphMap([
             'tenant' => Tenant::class,
@@ -259,6 +283,15 @@ class AppServiceProvider extends ServiceProvider
             'inventory_serial' => InventorySerial::class,
             'item_attribute' => ItemAttribute::class,
             'item_attribute_value' => ItemAttributeValue::class,
+            'central_role' => CentralRole::class,
+            'central_permission' => CentralPermission::class,
+            'platform_branding' => PlatformBranding::class,
+            'platform_maintenance' => PlatformMaintenance::class,
+            'announcement' => Announcement::class,
+            'platform_health_alert' => PlatformHealthAlert::class,
+            'plan' => Plan::class,
+            'platform_email_setting' => PlatformEmailSetting::class,
+            'platform_email_template' => PlatformEmailTemplate::class,
         ]);
     }
 
@@ -267,7 +300,17 @@ class AppServiceProvider extends ServiceProvider
         RateLimiter::for('login', function (Request $request) {
             $perMinute = (int) config('security.login_rate_limit_per_minute', 10);
 
-            return Limit::perMinute(max(1, $perMinute))->by($request->ip());
+            return Limit::perMinute(max(1, $perMinute))
+                ->by($request->ip())
+                ->response(fn (Request $request, array $headers) => ApiResponse::error(
+                    'Too many sign-in attempts from this network. Try again in a minute.',
+                    429,
+                    null,
+                    [],
+                    null,
+                    null,
+                    'LOGIN_THROTTLED',
+                )->withHeaders($headers));
         });
     }
 

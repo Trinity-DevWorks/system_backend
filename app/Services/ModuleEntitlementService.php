@@ -7,6 +7,7 @@ namespace App\Services;
 use App\Models\Module;
 use App\Models\Tenant;
 use App\Models\TenantModule;
+use App\Support\ModuleCatalog;
 use App\Support\TenantReferenceCache;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
@@ -17,8 +18,11 @@ final class ModuleEntitlementService
 {
     public const CACHE_KEY = 'modules.assigned';
 
+    public const DISABLED_CACHE_KEY = 'modules.disabled_resources';
+
     /**
-     * Sync catalog rows from config/modules.php into the modules table.
+     * Sync catalog rows from config/modules.php into the modules table. Prices are set in central
+     * and never overwritten here.
      */
     public function syncCatalog(): void
     {
@@ -100,44 +104,162 @@ final class ModuleEntitlementService
     }
 
     /**
-     * Replace tenant module assignments. Core is always kept.
+     * Replace the tenant's modules and the pages switched off in each. Core is always kept, and the
+     * pages in {@see ModuleCatalog::ALWAYS_ON} cannot be switched off.
      *
-     * @param  list<string>  $moduleCodes
+     * @param  array<int|string, mixed>  $selection  module codes (`['core', 'sales']`), or rows
+     *                                               `[{code, disabled_resources: [...]}, ...]`
+     * @return list<string> the module codes after the change
+     */
+    public function syncTenantModules(Tenant $tenant, array $selection): array
+    {
+        $requested = $this->normalizeSelection($selection);
+
+        DB::connection(config('tenancy.database.central_connection'))->transaction(function () use ($tenant, $requested): void {
+            TenantModule::query()->where('tenant_id', $tenant->id)->delete();
+
+            $now = now();
+            $rows = [];
+            foreach ($requested as $code => $disabled) {
+                $rows[] = [
+                    'tenant_id' => $tenant->id,
+                    'module_code' => $code,
+                    'disabled_resources' => $disabled === [] ? null : json_encode($disabled),
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ];
+            }
+
+            TenantModule::query()->insert($rows);
+        });
+
+        TenantReferenceCache::forgetForTenant((string) $tenant->id, self::CACHE_KEY);
+        TenantReferenceCache::forgetForTenant((string) $tenant->id, self::DISABLED_CACHE_KEY);
+
+        return $this->codesForTenant($tenant->id);
+    }
+
+    /**
+     * Module code => pages switched off, for the tenant (central screens; not cached).
+     *
+     * @return array<string, list<string>>
+     */
+    public function selectionForTenant(string $tenantId): array
+    {
+        $selection = [];
+        foreach (TenantModule::query()->where('tenant_id', $tenantId)->orderBy('module_code')->get() as $row) {
+            $selection[(string) $row->module_code] = array_values(array_map('strval', $row->disabled_resources ?? []));
+        }
+        if (! isset($selection['core'])) {
+            $selection = ['core' => [], ...$selection];
+        }
+
+        return $selection;
+    }
+
+    /**
+     * Pages switched off for the tenant (all modules together).
+     *
      * @return list<string>
      */
-    public function syncTenantModules(Tenant $tenant, array $moduleCodes): array
+    public function disabledResourcesForTenant(string $tenantId): array
     {
-        $validCodes = Module::query()->pluck('code')->all();
-        $requested = array_values(array_unique(array_map('strval', $moduleCodes)));
+        /** @var list<string> */
+        return Cache::remember(
+            TenantReferenceCache::scopedForTenant($tenantId, self::DISABLED_CACHE_KEY),
+            TenantReferenceCache::ttlSeconds(),
+            function () use ($tenantId): array {
+                $disabled = [];
+                foreach (TenantModule::query()->where('tenant_id', $tenantId)->pluck('disabled_resources') as $value) {
+                    $list = is_string($value) ? json_decode($value, true) : $value;
+                    foreach (is_array($list) ? $list : [] as $resource) {
+                        $disabled[] = (string) $resource;
+                    }
+                }
 
-        $unknown = array_values(array_diff($requested, $validCodes));
+                return array_values(array_unique($disabled));
+            }
+        );
+    }
+
+    /**
+     * Pages the tenant cannot use: every page of a module it does not have, plus the pages it
+     * switched off. Pages outside the module catalog are never listed.
+     *
+     * @return array<string, true>
+     */
+    public function unavailableResourcesForTenant(string $tenantId): array
+    {
+        $codes = $this->codesForTenant($tenantId);
+        $out = [];
+        foreach (array_keys(config('modules.catalog', [])) as $code) {
+            if (! in_array((string) $code, $codes, true)) {
+                foreach (ModuleCatalog::resourcesOf((string) $code) as $resource) {
+                    $out[$resource] = true;
+                }
+            }
+        }
+        foreach ($this->disabledResourcesForTenant($tenantId) as $resource) {
+            $out[$resource] = true;
+        }
+
+        return $out;
+    }
+
+    public function tenantHasResource(string $tenantId, string $resource): bool
+    {
+        return ! isset($this->unavailableResourcesForTenant($tenantId)[$resource]);
+    }
+
+    /**
+     * Validates a selection into `code => disabled pages`, core first and always present.
+     *
+     * @param  array<int|string, mixed>  $selection
+     * @return array<string, list<string>>
+     */
+    public function normalizeSelection(array $selection): array
+    {
+        $validCodes = Module::query()->pluck('code')->map(fn ($c): string => (string) $c)->all();
+
+        $requested = [];
+        foreach ($selection as $item) {
+            if (is_string($item)) {
+                $requested[$item] = [];
+
+                continue;
+            }
+            if (is_array($item) && isset($item['code'])) {
+                $off = is_array($item['disabled_resources'] ?? null) ? $item['disabled_resources'] : [];
+                $requested[(string) $item['code']] = array_values(array_unique(array_map('strval', $off)));
+            }
+        }
+
+        $unknown = array_values(array_diff(array_keys($requested), $validCodes));
         if ($unknown !== []) {
             throw ValidationException::withMessages([
                 'modules' => ['Unknown module code(s): '.implode(', ', $unknown)],
             ]);
         }
 
-        if (! in_array('core', $requested, true)) {
-            $requested[] = 'core';
+        $requested = ['core' => $requested['core'] ?? [], ...$requested];
+        foreach ($requested as $code => $off) {
+            $foreign = array_values(array_diff($off, ModuleCatalog::resourcesOf($code)));
+            if ($foreign !== []) {
+                throw ValidationException::withMessages([
+                    'modules' => ["Page(s) not in module {$code}: ".implode(', ', $foreign)],
+                ]);
+            }
+            $locked = array_values(array_intersect($off, ModuleCatalog::ALWAYS_ON));
+            if ($locked !== []) {
+                throw ValidationException::withMessages([
+                    'modules' => ['These pages cannot be switched off: '.implode(', ', $locked)],
+                ]);
+            }
+            sort($off);
+            $requested[$code] = $off;
         }
 
-        DB::connection(config('tenancy.database.central_connection'))->transaction(function () use ($tenant, $requested): void {
-            TenantModule::query()->where('tenant_id', $tenant->id)->delete();
-
-            $now = now();
-            $rows = array_map(fn (string $code) => [
-                'tenant_id' => $tenant->id,
-                'module_code' => $code,
-                'created_at' => $now,
-                'updated_at' => $now,
-            ], $requested);
-
-            TenantModule::query()->insert($rows);
-        });
-
-        TenantReferenceCache::forgetForTenant((string) $tenant->id, self::CACHE_KEY);
-
-        return $this->codesForTenant($tenant->id);
+        return $requested;
     }
 
     /**

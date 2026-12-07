@@ -26,6 +26,7 @@ class PermissionService
 
     public function __construct(
         private readonly BranchContextService $branchContext,
+        private readonly ModuleEntitlementService $modules,
     ) {}
 
     public function userHas(string $resourceKey, string $action, User $user): bool
@@ -106,14 +107,34 @@ class PermissionService
         // One shared-cache read per request: later checks in the same request use the in-memory copy.
         $memoKey = TenantReferenceCache::scoped("{$user->id}:{$branchId}:{$roleId}:".RbacCacheVersion::generation());
         if (RbacCacheVersion::hasPendingBump()) {
-            return self::$memo[$memoKey] ??= $this->loadPermissionMatrix($roleId);
+            $matrix = self::$memo[$memoKey] ??= $this->loadPermissionMatrix($roleId);
+        } else {
+            $matrix = self::$memo[$memoKey] ??= Cache::remember(
+                TenantReferenceCache::scoped($this->permissionMatrixCacheKey($user, $branchId, $roleId)),
+                (int) config('cache.rbac_matrix_ttl_seconds', 600),
+                fn (): array => $this->loadPermissionMatrix($roleId)
+            );
         }
 
-        return self::$memo[$memoKey] ??= Cache::remember(
-            TenantReferenceCache::scoped($this->permissionMatrixCacheKey($user, $branchId, $roleId)),
-            (int) config('cache.rbac_matrix_ttl_seconds', 600),
-            fn (): array => $this->loadPermissionMatrix($roleId)
-        );
+        // The memo holds the role's saved permissions; the tenant's page availability is applied on top.
+        return $this->withoutUnavailablePages($matrix);
+    }
+
+    /**
+     * Drops the pages the tenant does not have (module not chosen, or page switched off). The role's
+     * saved permissions stay, so switching a page back on gives them back.
+     *
+     * @param  array<string, array<string, bool>>  $matrix
+     * @return array<string, array<string, bool>>
+     */
+    private function withoutUnavailablePages(array $matrix): array
+    {
+        $tenantId = tenant('id');
+        if ($tenantId === null) {
+            return $matrix;
+        }
+
+        return array_diff_key($matrix, $this->modules->unavailableResourcesForTenant((string) $tenantId));
     }
 
     /**

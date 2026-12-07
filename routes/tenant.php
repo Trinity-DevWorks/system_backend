@@ -2,7 +2,11 @@
 
 declare(strict_types=1);
 
+use App\Http\Controllers\AnnouncementFeedController;
+use App\Http\Controllers\Central\PlatformMaintenanceController;
 use App\Http\Controllers\Tenant\AssignedModuleController;
+use App\Http\Controllers\Tenant\SubscriptionController;
+use App\Http\Controllers\UserSessionController;
 use App\Modules\Accounting\Budget\Http\Controllers\BudgetCheckController;
 use App\Modules\Accounting\Budget\Http\Controllers\BudgetController;
 use App\Modules\Accounting\FixedAsset\Http\Controllers\DepreciationRunController;
@@ -135,10 +139,21 @@ use Stancl\Tenancy\Middleware\PreventAccessFromCentralDomains;
 |
 */
 
+// Public, outside the maintenance block: the tenant app polls it to show the maintenance
+// page / warning banner and to know when maintenance is over.
 Route::middleware([
     'api',
     InitializeTenancyByDomain::class,
     PreventAccessFromCentralDomains::class,
+    'throttle:60,1',
+])->get('maintenance-status', [PlatformMaintenanceController::class, 'status']);
+
+Route::middleware([
+    'api',
+    InitializeTenancyByDomain::class,
+    PreventAccessFromCentralDomains::class,
+    'ensure.tenant.active',
+    'ensure.tenant.not-maintenance',
 ])->group(function () {
     Route::get('/', function () {
         return response()->json([
@@ -166,6 +181,13 @@ Route::middleware([
         Route::put('auth/me', [MeController::class, 'update']);
         Route::put('auth/me/approval-pin', [MeController::class, 'approvalPin'])->middleware('throttle:10,1');
         Route::get('auth/manager-approvers', [MeController::class, 'approvers']);
+        // Active sessions of the signed-in user (Profile).
+        Route::get('auth/sessions', [UserSessionController::class, 'mine']);
+        Route::post('auth/sessions/revoke-others', [UserSessionController::class, 'revokeOthers']);
+        Route::delete('auth/sessions/{session}', [UserSessionController::class, 'revokeMine'])->whereNumber('session');
+        // Central announcements for this user (banner + "What's new").
+        Route::get('announcements', [AnnouncementFeedController::class, 'index']);
+        Route::post('announcements/mark', [AnnouncementFeedController::class, 'mark'])->middleware('throttle:60,1');
         Route::get('branch-context', [BranchContextController::class, 'show']);
         Route::post('branch-context/switch', [BranchContextController::class, 'switch']);
 
@@ -204,6 +226,13 @@ Route::middleware([
                 ->middlewareFor(['destroy'], ['check.permission:users,delete']);
             Route::patch('users/{user}/role', [UserRoleController::class, 'update'])
                 ->middleware('check.permission:users,edit');
+            Route::get('users/{user}/sessions', [UserSessionController::class, 'index'])
+                ->middleware('check.permission:users,view');
+            Route::post('users/{user}/sessions/revoke-all', [UserSessionController::class, 'revokeAll'])
+                ->middleware('check.permission:users,edit');
+            Route::delete('users/{user}/sessions/{session}', [UserSessionController::class, 'revoke'])
+                ->whereNumber('session')
+                ->middleware('check.permission:users,edit');
 
             // Self may manage own avatar without users.*; controller enforces self-or-permission.
             Route::get('users/{user}/attachments/{attachment}/download', [UserAttachmentController::class, 'download'])
@@ -212,6 +241,9 @@ Route::middleware([
                 ->name('users.attachments.view');
             Route::apiResource('users.attachments', UserAttachmentController::class)
                 ->only(['index', 'store', 'show', 'destroy']);
+
+            Route::get('tenant/subscription', SubscriptionController::class)
+                ->middleware('check.permission:subscription,view');
 
             // The header shows the company name and logo to everyone signed in.
             Route::get('company-profile', [CompanyProfileController::class, 'show']);
@@ -293,7 +325,7 @@ Route::middleware([
 
             Route::get('overview', [OverviewController::class, 'show']);
 
-            Route::middleware(['check.permission:business_reports,view'])->group(function () {
+            Route::middleware(['ensure.module:reports', 'check.permission:business_reports,view'])->group(function () {
                 Route::middleware(['ensure.module:sales'])->group(function () {
                     Route::get('reports/sales-by-period', [ReportController::class, 'salesByPeriod']);
                     Route::get('reports/customer-aging', [ReportController::class, 'customerAging']);
@@ -334,7 +366,7 @@ Route::middleware([
                     ->middleware('ensure.module:purchasing');
             });
 
-            Route::middleware(['check.permission:business_reports,export'])->group(function () {
+            Route::middleware(['ensure.module:reports', 'check.permission:business_reports,export'])->group(function () {
                 Route::middleware(['ensure.module:sales'])->group(function () {
                     Route::get('reports/sales-by-period/export', [ReportController::class, 'exportSalesByPeriod']);
                     Route::get('reports/customer-aging/export', [ReportController::class, 'exportCustomerAging']);

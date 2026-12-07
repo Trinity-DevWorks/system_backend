@@ -10,6 +10,8 @@ use App\Modules\Branch\Services\BranchContextService;
 use App\Modules\Notification\Services\DomainNotificationPublisher;
 use App\Modules\Rbac\Models\Role;
 use App\Services\PermissionService;
+use App\Services\PlanLimitService;
+use App\Services\UserSessionService;
 use App\Support\ListPagination;
 use App\Support\RbacCacheVersion;
 use Illuminate\Database\Eloquent\Collection;
@@ -17,6 +19,7 @@ use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Laravel\Sanctum\PersonalAccessToken;
 
 class UserService
 {
@@ -26,6 +29,8 @@ class UserService
         private readonly PermissionService $permissionService,
         private readonly BranchContextService $branchContext,
         private readonly DomainNotificationPublisher $notifications,
+        private readonly PlanLimitService $planLimits,
+        private readonly UserSessionService $sessions,
     ) {}
 
     /**
@@ -99,6 +104,10 @@ class UserService
     public function create(array $data): User
     {
         return DB::transaction(function () use ($data): User {
+            if ($data['is_active']) {
+                $this->planLimits->assertCanAdd('users');
+            }
+
             $user = User::query()->create([
                 'name' => $data['name'],
                 'email' => $data['email'],
@@ -143,6 +152,11 @@ class UserService
             }
 
             $this->assertOwnerProtection($user, $data['branch_assignments'], (bool) $data['is_active']);
+
+            // Re-activating a user takes a seat on the plan again.
+            if ($data['is_active'] && ! $user->is_active) {
+                $this->planLimits->assertCanAdd('users');
+            }
 
             $payload = [
                 'name' => $data['name'],
@@ -274,7 +288,9 @@ class UserService
             $user->update($payload);
 
             if (! empty($data['password'])) {
-                $user->tokens()->delete();
+                // Other devices are signed out; this one stays signed in.
+                $current = $user->currentAccessToken();
+                $this->sessions->revokeAll($user, $current instanceof PersonalAccessToken ? (int) $current->id : null);
             }
 
             return $this->find($user->refresh());

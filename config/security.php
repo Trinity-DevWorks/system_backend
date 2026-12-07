@@ -29,6 +29,33 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Account lockout
+    |--------------------------------------------------------------------------
+    |
+    | After `max_attempts` wrong passwords for one email (within `minutes`), that
+    | account (central, or per tenant) cannot sign in for `minutes`. A successful
+    | sign-in or a password reset clears it.
+    |
+    */
+
+    'login_lockout_max_attempts' => max(1, (int) env('LOGIN_LOCKOUT_MAX_ATTEMPTS', 5)),
+
+    'login_lockout_minutes' => max(1, (int) env('LOGIN_LOCKOUT_MINUTES', 15)),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Active sessions
+    |--------------------------------------------------------------------------
+    |
+    | A sign-in (central or tenant) not used for this many days stops working
+    | and is removed by the daily `sessions:prune` run.
+    |
+    */
+
+    'session_idle_days' => max(1, (int) env('SESSION_IDLE_DAYS', 30)),
+
+    /*
+    |--------------------------------------------------------------------------
     | Central (platform admin) API
     |--------------------------------------------------------------------------
     |

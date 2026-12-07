@@ -6,6 +6,7 @@ use App\Modules\Rbac\Models\Permission;
 use App\Modules\Rbac\Models\Role;
 use App\Modules\Rbac\Models\RolePermission;
 use App\Modules\Rbac\RbacResourceCatalog;
+use App\Services\ModuleEntitlementService;
 use App\Services\PermissionService;
 use App\Support\ListPagination;
 use App\Support\TenantReferenceCache;
@@ -23,7 +24,8 @@ class RoleService
     private const SYSTEM_ROLE_NAMES = ['Owner', 'Admin'];
 
     public function __construct(
-        private readonly PermissionService $permissionService
+        private readonly PermissionService $permissionService,
+        private readonly ModuleEntitlementService $modules,
     ) {}
 
     public function list(): Collection
@@ -166,7 +168,16 @@ class RoleService
      */
     private function syncPermissions(Role $role, array $permissionRows): void
     {
-        $role->permissions()->detach();
+        // Pages the tenant does not have are hidden on the permissions screen: keep what the role had
+        // for them, so switching a page back on gives the old permissions back.
+        $tenantId = tenant('id');
+        $hidden = $tenantId !== null ? array_keys($this->modules->unavailableResourcesForTenant((string) $tenantId)) : [];
+        $hiddenIds = $hidden === [] ? [] : Permission::query()->whereIn('resource_key', $hidden)->pluck('id')->map(fn ($id): int => (int) $id)->all();
+
+        $keep = $hiddenIds === [] ? [] : $role->permissions()->whereIn('permissions.id', $hiddenIds)->pluck('permissions.id')->all();
+        $role->permissions()->detach(
+            $role->permissions()->pluck('permissions.id')->reject(fn ($id): bool => in_array((int) $id, $keep, true))->all()
+        );
 
         $permissionIds = [];
         foreach ($permissionRows as $row) {
@@ -178,6 +189,9 @@ class RoleService
 
         foreach ($permissionRows as $row) {
             $permissionId = (int) $row['permission_id'];
+            if (in_array($permissionId, $hiddenIds, true)) {
+                continue;
+            }
             $resourceKey = (string) ($keysById[$permissionId] ?? '');
             $flags = $resourceKey !== ''
                 ? RbacResourceCatalog::clampFlags($resourceKey, $row)

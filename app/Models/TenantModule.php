@@ -17,7 +17,18 @@ class TenantModule extends Model
     protected $fillable = [
         'tenant_id',
         'module_code',
+        'disabled_resources',
     ];
+
+    /**
+     * @return array<string, string>
+     */
+    protected function casts(): array
+    {
+        return [
+            'disabled_resources' => 'array',
+        ];
+    }
 
     public function tenant(): BelongsTo
     {
