@@ -139,6 +139,23 @@ It refuses to run unless `.env` has `DEPLOY_ENV=staging`. Never change things in
 container (e.g. `composer require`): containers are replaced on every update. Code and packages
 change through Git → GitHub Actions → new image.
 
+## Off-server backups (Lightsail bucket)
+
+The nightly backup is also uploaded to the private Lightsail bucket `erp-staging-backups-0fa436`
+(eu-north-1, 5 GB plan, $1/month), folder `nightly/`, kept 30 days. Its access key lives only on
+the server in `/opt/erp/backup-s3.env` (mode 600; not in git, not in containers). Without that file
+`backup.sh` only keeps local copies.
+
+Restore from the bucket (server lost): on the new server, put the key back in
+`/opt/erp/backup-s3.env` (Lightsail console → Storage → bucket → Permissions → create a new key), then
+
+```bash
+docker run --rm --env-file /opt/erp/backup-s3.env -v /opt/erp/backups:/b amazon/aws-cli:2.43.5 \
+  s3 cp s3://erp-staging-backups-0fa436/nightly/ /b/ --recursive --exclude '*' --include '*-YYYYMMDD-*'
+```
+
+and follow "Restore a backup" below.
+
 ## Everyday
 
 | Task | How |
